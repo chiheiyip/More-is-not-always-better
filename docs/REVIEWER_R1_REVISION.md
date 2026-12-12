@@ -101,8 +101,14 @@ accepts `same_contrast_across_outcomes` (five outcomes for each pair) and
 Q05e also reports the across-five and all-15 adjustments. Other contrast
 families retain their original settings. Q09b and Q09c compare alternatives
 against the printed targets without changing the analysis. The diagnostic's
-`Registered` flag identifies the historical default. Confirm the intended
-family from the original analysis records before changing it. Changing the
+`Registered` flag identifies the repository default. The manuscript's
+questionnaire Methods (2.7.3) say only "within prespecified families of
+questionnaire tests"; "separately within outcome" is the eye-tracking rule
+(2.7.2). Every other questionnaire family (complexity, group, temporal terms)
+is the same contrast across S1-S5, so `same_contrast_across_outcomes` keeps
+WWR consistent with them. Set the family from the original analysis design,
+not from which variant matches more printed values, and state it explicitly
+in the Methods. Changing the
 degrees-of-freedom method requires a separate model run.
 
 ### Running locally

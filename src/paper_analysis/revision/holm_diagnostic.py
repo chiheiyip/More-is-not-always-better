@@ -1,9 +1,12 @@
 """Which multiplicity family reproduces the manuscript's adjusted p values?
 
-The manuscript states that WWR pairwise comparisons were Holm-adjusted
-"separately within outcome" and that Holm was applied "within prespecified
-families of questionnaire tests". The registered R analysis implements exactly
-that (Q05e ``p.value.holm``). When some printed adjusted p values do not match,
+For the questionnaire, the manuscript only says that Holm correction was
+applied "within prespecified families of questionnaire tests" (Section 2.7.3);
+it does not name the WWR family. "Separately within outcome" belongs to the
+eye-tracking section (2.7.2) and is not a statement about S1-S5. The repository
+default (WWR within outcome, Q05e ``p.value.holm``) is therefore a default, not
+a quotation; every other questionnaire family uses the same contrast or term
+across S1-S5. When some printed adjusted p values do not match,
 the cause can be the family, the p-value source (Kenward-Roger t, asymptotic z,
 CR2) or the adjustment method. This diagnostic recombines the unadjusted p
 values R already wrote under every candidate scheme and reconciles each variant
@@ -61,7 +64,7 @@ def _tukey_within_outcome(frame: pd.DataFrame) -> pd.Series:
 
 SCHEMES: dict[str, str] = {
     "registered_wwr_within_outcome": "WWR: three contrasts within each outcome; other contrasts: same "
-                                     "contrast across S1-S5 (manuscript text, Q05e p.value.holm)",
+                                     "contrast across S1-S5 (repository default, Q05e p.value.holm)",
     "wwr_all15": "WWR: all 15 outcome x contrast tests pooled; others as registered",
     "wwr_same_contrast_across_outcomes": "WWR: same contrast across S1-S5 (5 tests); others as registered",
     "all_contrasts_within_outcome": "every contrast of one outcome pooled (WWR 3 + Complexity + Group + Round)",
