@@ -22,15 +22,16 @@ import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import numpy as np
 import pandas as pd
 
 from paper_analysis.teacher.state import StageBlockedError, file_sha256
 
-from .r1_evidence import _condition_mean_table
 from .teacher_figures import script_text
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 STAGE_DIRS = {"questionnaire": "questionnaire_manuscript", "evidence": "reviewer_r1_evidence",
               "models": "reviewer_r1_models"}
@@ -136,6 +137,8 @@ class Step:
     result_table: pd.DataFrame | None = None
     unresolved: list[str] = field(default_factory=list)
     assets: dict[str, Path] = field(default_factory=dict)
+    sample: list[tuple[str, str]] = field(default_factory=list)
+    code: list[str] = field(default_factory=list)
 
 
 def _condition(frame: pd.DataFrame) -> pd.DataFrame:
@@ -159,54 +162,107 @@ def _is_blocked(frame: pd.DataFrame | None) -> bool:
 
 
 # --------------------------------------------------------------------------- step builders
+def _missing_status(frame: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
+    """Add <column>_Status next to every value column with missing cells: observed / missing /
+    structurally absent (equipment in C0). Missing stays an empty cell; true zeros stay 0."""
+    out = frame.copy()
+    c0 = out["Complexity"].astype(str).eq("C0") if "Complexity" in out else pd.Series(False, index=out.index)
+    for column in columns:
+        if column not in out or not out[column].isna().any() or f"{column}_Status" in out:
+            continue
+        status = np.where(out[column].isna(), "missing", "observed").astype(object)
+        if column.startswith("Equipment"):
+            status = np.where(out[column].isna() & c0, "structurally absent (no equipment in C0)", status)
+        out[f"{column}_Status"] = status
+    return out
+
+
+def _value_columns(frame: pd.DataFrame) -> list[str]:
+    skip = {"Participant", "GlobalTrialOrder", "WWR", "Complexity", "Block", "Condition", "ConditionOrder"}
+    return [c for c in frame.columns if c not in skip and not str(c).endswith("_Status")]
+
+
+FIG7_KEY = re.compile(r"^Eye\|C[01]\|WWR(15|45|75)\|(TableShare|WindowShare)\|pct$")
+
+
 def step01(src: Source) -> Step:
-    trials = src.csv("evidence", "R01b_fixation_seconds_trial_level.csv")
-    stats = src.csv("evidence", "R01a_fixation_seconds_by_condition.csv")
+    full = src.csv("evidence", "R01f_trial_table_primary.csv")
+    per = src.csv("evidence", "R01g_participant_condition_means.csv")
+    stats = src.csv("evidence", "R01h_seconds_descriptives_bootstrap.csv")
+    differences = src.csv("evidence", "R01i_WWR_differences_condition_and_paired.csv")
+    paired = src.csv("evidence", "R01j_paired_differences_participant_level.csv")
     shares = src.csv("evidence", "R01d_share_by_condition_participant_means.csv")
     qa = src.csv("evidence", "R01c_fixation_seconds_QA.csv")
-    status = src.csv("evidence", "R06d_eye_trial_status.csv")
+    dedup = src.csv("evidence", "R01k_fixation_deduplication_audit.csv")
     tracking = src.csv("evidence", "R06t_tracking_quality_by_condition_round.csv")
     reconciliation = src.csv("evidence", "R09_manuscript_reconciliation.csv")
-    sample = (f"{trials['Participant'].nunique()} participants, {len(trials)} trials" if trials is not None
+    sample = (f"{full['Participant'].nunique()} participants, {len(full)} trials" if full is not None
               else "primary eye sample")
     step = Step(
         "Step01_Absolute_TFD", "01_Absolute_TFD.xlsx", "Absolute fixation duration", "绝对注视时长", "R1-1",
         f"Fixation seconds per AOI are taken from the sealed trial x AOI table of the final eye-tracking run "
         f"({sample}; 60% valid-tracking criterion). Shares re-derived from these seconds "
         "reproduce the sealed shares for every trial (stage check, tolerance 1e-9). Condition values are "
-        "means of participant x condition means with t-based 95% CIs, the convention of Fig. 7. Remainder "
-        "= equipment + background fixation inside the valid scene; off-stimulus fixation belongs to no "
-        "share denominator.",
+        "means of participant x condition means with t-based 95% CIs, the convention of Fig. 7; a participant "
+        "cluster bootstrap (5000 resamples, seed 20261212, all records of a participant resampled together, "
+        "percentile CI) is given alongside. Remainder = Total - Table - Window = equipment + background "
+        "(Other) fixation inside the valid scene; Total = valid scene fixation time; off-stimulus fixation "
+        "belongs to no share denominator. WWR differences within C0/C1 are given as differences of condition "
+        "means and as paired differences of the same participants; both are descriptive.",
         f"各兴趣区注视秒数取自最终眼动分析的试次×AOI表（{sample}；60%有效追踪阈值）。由秒数重新计算的份额与封存份额"
-        "逐试次一致（阶段内核查，容差1e-9）。条件值为“参与者×条件均值”的均值，95% CI 基于 t 分布，与原稿 Fig. 7 口径相同。"
-        "其余区域 = 有效场景内设备 + 背景注视；场景外注视不属于任何份额分母。",
-        "Whether the larger window share is accompanied by a change in table or remainder fixation time in "
-        "seconds, and how total valid fixation time differs between conditions.",
-        "窗户份额增加时，球台和其余区域的绝对注视秒数是否随之变化，以及各条件的有效注视总时长差异。",
+        "逐试次一致（阶段内核查，容差1e-9）。条件值为“参与者×条件均值”的均值，95% CI 基于 t 分布，与原稿 Fig. 7 口径相同；"
+        "同时给出以参与者为单位的 bootstrap（5000 次，种子 20261212，同一被试全部记录共同重抽样，百分位 CI）。"
+        "Remainder = Total − Table − Window = 有效场景内设备 + 背景（Other）注视；Total = 有效场景注视总时长；"
+        "场景外注视不属于任何份额分母。C0/C1 内的 WWR 差异分别以条件均值差和同一参与者的配对差给出，均为描述性结果。",
+        "Larger windows came with more window fixation time; the tables show whether table and remainder "
+        "fixation time in seconds changed with it, and how total valid fixation time differs between conditions.",
+        "窗户增大时窗户注视时长增加；表中可见球台与其余区域的绝对注视秒数是否随之变化，以及各条件有效注视总时长的差异。",
         "Descriptive only. Seconds equal tracked time x share: if tracking loss differs by condition, seconds "
         "move without any redistribution of gaze, so seconds must be read with total valid fixation time, and "
         "inference stays with the share models. This cannot show an attention-shift mechanism, nor that table "
-        "time is unchanged.",
+        "time is unchanged; differences are not adjusted model contrasts.",
         "仅为描述性结果。秒数 = 有效追踪时长 × 份额；若追踪丢失随条件不同，秒数会在视线并未重新分配的情况下变化，"
-        "因此秒数必须与有效注视总时长一起解读，推断仍以份额模型为准。不能据此证明注意转移机制，也不能证明球台时长不变。",
+        "因此秒数必须与有效注视总时长一起解读，推断仍以份额模型为准。不能据此证明注意转移机制，也不能证明球台时长不变；"
+        "差异不是校正后的模型对比。",
     )
-    step.sheets += [_sheet("Trial_Data", trials, "R01b"), _sheet("TFD_Statistics", stats, "R01a"),
-                    _sheet("Share_Statistics", shares, "R01d"), _sheet("Tracking_Quality", tracking, "R06t"),
-                    _sheet("Share_Reproduction_QA", qa, "R01c"),
-                    _sheet("Reproduction_Audit", reconciliation, "R09",
-                           "All batch-1 manuscript targets, including the Fig. 7 shares and the eye sample size")]
-    if trials is not None:
-        common = trials.loc[trials[["Table_s", "Window_s", "SceneRemainder_s"]].notna().all(axis=1)
-                            & trials["ValidSceneFixation_s"].gt(0)].copy()
+    step.code = ["src/paper_analysis/revision/r1_evidence.py"]
+    step.sample.append((f"Primary eye sample: {sample}.", f"眼动主样本：{sample}。"))
+    trial_data = _missing_status(full, _value_columns(full)) if full is not None else None
+    if reconciliation is not None:
+        reconciliation = reconciliation.assign(Fig7Target=reconciliation["Key"].astype(str).str.match(FIG7_KEY))
+        fig7 = reconciliation.loc[reconciliation["Fig7Target"]]
+        matched = int(fig7["Status"].eq("match").sum())
+        step.results.append((f"Fig. 7 reproduction: {matched} of {len(fig7)} configured Fig. 7 values match at the "
+                             f"manuscript's precision (12 expected).",
+                             f"Fig. 7 复现：已配置的 {len(fig7)} 个 Fig. 7 数值中 {matched} 个按原稿精度一致（应为 12 个）。"))
+    step.sheets += [
+        _sheet("Trial_Data", trial_data, "R01f", "All primary trials: design, QC, seconds, shares, visits; "
+               "<column>_Status marks missing and structurally absent cells"),
+        _sheet("Participant_Condition", per, "R01g", "Participant x condition means (the unit of every condition "
+               "statistic)"),
+        _sheet("TFD_Statistics", stats, "R01h", "Mean/SD/SE/Median/Q1/Q3 of participant means; t and bootstrap CI"),
+        _sheet("Share_Statistics", shares, "R01d"),
+        _sheet("Condition_Differences", differences, "R01i", "Descriptive WWR differences within C0/C1: condition-"
+               "mean difference and paired difference; not model contrasts"),
+        _sheet("Paired_Data", paired, "R01j", "Participant-level pairs behind the paired differences"),
+        _sheet("Tracking_Quality", tracking, "R06t"),
+        _sheet("Reproduction_Audit", reconciliation, "R09", "Fig7Target marks the 12 Fig. 7 shares; the eye sample "
+               "size keys are also here"),
+        _sheet("Share_Reproduction_QA", qa, "R01c"),
+        _sheet("Deduplication_Audit", dedup, "R01k", "Fixation de-duplication rule and counts of the sealed run"),
+    ]
+    if full is not None:
+        common = full.loc[full[["Table_s", "Window_s", "SceneRemainder_s"]].notna().all(axis=1)
+                          & full["ValidSceneFixation_s"].gt(0)].copy()
         for part, column in (("Table", "Table_s"), ("Window", "Window_s"), ("Remainder", "SceneRemainder_s")):
             common[f"{part}_share"] = common[column] / common["ValidSceneFixation_s"]
         rows = []
         for panel, suffix in (("share_100pct", "_share"), ("absolute_seconds", "_s")):
             columns = {"Table": "Table" + suffix, "Window": "Window" + suffix,
                        "Remainder": "Remainder_share" if suffix == "_share" else "SceneRemainder_s"}
-            per = common.groupby(["Participant", "WWR", "Complexity"])[list(columns.values())].mean().reset_index()
-            means = per.groupby(["WWR", "Complexity"])[list(columns.values())].mean()
-            counts = per.groupby(["WWR", "Complexity"])["Participant"].nunique()
+            per_common = common.groupby(["Participant", "WWR", "Complexity"])[list(columns.values())].mean().reset_index()
+            means = per_common.groupby(["WWR", "Complexity"])[list(columns.values())].mean()
+            counts = per_common.groupby(["WWR", "Complexity"])["Participant"].nunique()
             trial_counts = common.groupby(["WWR", "Complexity"]).size()
             for order, (part, column) in enumerate(columns.items()):
                 for (wwr, complexity), value in means[column].items():
@@ -215,56 +271,75 @@ def step01(src: Source) -> Step:
                                  "Mean": value, "NParticipants": int(counts[(wwr, complexity)]),
                                  "NTrials": int(trial_counts[(wwr, complexity)]),
                                  "Basis": "participant x condition means on trials with all three components"})
-        fig1 = _condition(pd.DataFrame(rows))
-        step.sheets.append(Sheet("Fig01_Data", fig1, "R01b", "Components add to 1 (share) and to valid scene "
-                                 "fixation time (s) because all use the same trials"))
+        step.sheets.append(Sheet("Fig01_Data", _condition(pd.DataFrame(rows)), "R01f", "Components add to 1 "
+                                 "(share) and to valid scene fixation time (s) because all use the same trials"))
     else:
-        step.sheets.append(_sheet("Fig01_Data", None, "R01b"))
+        step.sheets.append(_sheet("Fig01_Data", None, "R01f"))
     labels = {"Table_s": "Table (s)", "Window_s": "Window (s)", "SceneRemainder_s": "Remainder (s)",
-              "ValidSceneFixation_s": "Valid scene fixation, total (s)", "ValidTrackingRatio": "Valid tracking ratio"}
+              "ValidSceneFixation_s": "Total valid scene fixation (s)", "ValidTrackingRatio": "Valid tracking ratio",
+              "ValidTrackingDuration_s": "Valid tracking duration (s, approximation)"}
+    duration_note = "valid tracking duration not in the trial table"
+    if full is not None and "ValidTrackingDuration_status" in full:
+        duration_note = "; ".join(sorted(full["ValidTrackingDuration_status"].dropna().astype(str).unique()))
     if stats is not None:
         fig2 = stats.loc[stats["Measure"].isin(["Table_s", "Window_s", "SceneRemainder_s"])].copy()
         fig2["MeasureOrder"] = fig2["Measure"].map({"Table_s": 0, "Window_s": 1, "SceneRemainder_s": 2})
         fig2["MeasureLabel"] = fig2["Measure"].map(labels)
-        step.sheets.append(Sheet("Fig02_Data", _condition(fig2).assign(Unit="s"), "R01a"))
-        fig3 = stats.loc[stats["Measure"].eq("ValidSceneFixation_s")].copy()
-        if status is not None:
-            retained = status.loc[status["Included"].astype(str).str.lower().isin(["true", "1"])]
-            ratio = _condition_mean_table(retained, ["ValidTrackingRatio"])
-            fig3 = pd.concat([fig3, ratio], ignore_index=True)
-        fig3["MeasureOrder"] = fig3["Measure"].map({"ValidSceneFixation_s": 0, "ValidTrackingRatio": 1})
+        step.sheets.append(Sheet("Fig02_Data", _condition(fig2).assign(Unit="s"), "R01h",
+                                 "Error bars = CI95Low/CI95High (t); bootstrap limits in BootCI95Low/High"))
+        order = {"ValidSceneFixation_s": 0, "ValidTrackingDuration_s": 1, "ValidTrackingRatio": 2}
+        if not (duration_ok := pd.to_numeric(stats.loc[stats["Measure"].eq("ValidTrackingDuration_s"), "Mean"],
+                                             errors="coerce").notna().any()):
+            order.pop("ValidTrackingDuration_s")
+        fig3 = stats.loc[stats["Measure"].isin(list(order))].copy()
+        fig3["MeasureOrder"] = fig3["Measure"].map(order)
         fig3["MeasureLabel"] = fig3["Measure"].map(labels)
-        step.sheets.append(Sheet("Fig03_Data", _condition(fig3), "R01a; R06d",
-                                 "Valid tracking duration in seconds is not reconstructed: multiplying the ratio "
-                                 "by 60 s has no documented basis"))
+        step.sheets.append(Sheet("Fig03_Data", _condition(fig3), "R01h",
+                                 duration_note if duration_ok else "Valid tracking duration not shown: " + duration_note))
         table = stats.loc[stats["Measure"].isin(["Table_s", "Window_s", "SceneRemainder_s", "ValidSceneFixation_s"])]
         step.result_table = (_condition(table).pivot_table(index="Condition", columns="Measure", values="Mean")
                              .reindex(list(CONDITION_ORDER)).round(2).reset_index())
+        step.results.append(("Table below: condition means of fixation time (s); CIs and the bootstrap are in "
+                             "TFD_Statistics.", "下表：各条件注视时长均值（秒）；CI 与 bootstrap 见 TFD_Statistics。"))
     else:
-        step.sheets += [_sheet("Fig02_Data", None, "R01a"), _sheet("Fig03_Data", None, "R01a")]
+        step.sheets += [_sheet("Fig02_Data", None, "R01h"), _sheet("Fig03_Data", None, "R01h")]
+    if differences is not None:
+        table = differences.loc[differences["Measure"].eq("Table_s") & differences["Type"].str.startswith("paired")]
+        for row in table.itertuples():
+            step.results.append((
+                f"Table time, {row.Complexity}, {row.Contrast}: paired mean difference {row.Estimate:.2f} s "
+                f"(t 95% CI {row.CI95Low:.2f} to {row.CI95High:.2f}; bootstrap {row.BootCI95Low:.2f} to "
+                f"{row.BootCI95High:.2f}; {int(row.NPairs)} pairs).",
+                f"球台注视时长，{row.Complexity}，{row.Contrast}：配对均值差 {row.Estimate:.2f} 秒（t 95% CI "
+                f"{row.CI95Low:.2f} 至 {row.CI95High:.2f}；bootstrap {row.BootCI95Low:.2f} 至 {row.BootCI95High:.2f}；"
+                f"{int(row.NPairs)} 对）。"))
     step.figures += [
         Figure("Fig01", "stacked_share_seconds", "Share (100%) and absolute fixation time (s) of table, window and "
                "remainder by condition", "各条件球台、窗户与其余区域的注视份额（100%）及绝对注视时长（秒）"),
         Figure("Fig02", "condition_means_ci", "Table, window and remainder fixation time: means and 95% CI at the "
                "three discrete WWR levels", "球台、窗户和其余区域注视时长：三个离散 WWR 水平的均值及 95% CI"),
-        Figure("Fig03", "condition_means_ci", "Total valid scene fixation time and valid tracking ratio by condition",
-               "各条件有效场景注视总时长与有效追踪比例"),
+        Figure("Fig03", "condition_means_ci", "Total valid scene fixation time, valid tracking duration (where it "
+               "can be derived) and valid tracking ratio by condition",
+               "各条件有效场景注视总时长、有效追踪时长（可推导时）与有效追踪比例"),
     ]
     if qa is not None:
         step.results.append(("Shares reproduced from seconds; maximum absolute differences: "
                              + ", ".join(f"{c} = {qa[c].iloc[0]:.2g}" for c in qa.columns if c.startswith("MaxAbs")),
                              "由秒数复现份额；最大绝对差见左，阶段内已强制 ≤ 1e-9。"))
-    step.unresolved += ["Valid tracking duration in seconds is not reconstructed (no documented definition).",
-                        "Whether a further LMM + CR2 on seconds is needed is left to the supervisor; it is not "
-                        "recommended, because seconds are confounded with tracking loss (see limits)."]
+    step.unresolved += [f"Valid tracking duration: {duration_note}. It uses the sealed sample counts and recording "
+                        "span; the authors should confirm that the eye tracker sampled at a fixed rate.",
+                        "A further LMM + CR2 on seconds is not recommended, because seconds are confounded with "
+                        "tracking loss (see limits); the decision is the supervisor's."]
     return step
 
 
 def step02(src: Source, scenes: dict[str, Any] | None) -> Step:
     geometry = src.csv("models", "R11_R12_AOI_area_and_azimuth_by_image.csv")
+    pixels = src.csv("models", "R11c_AOI_pixel_and_overlap_audit.csv")
+    vertices = src.csv("models", "R11d_AOI_polygon_vertices.csv")
     zero_window = src.csv("evidence", "R03a_zero_window_fixation_by_condition_round.csv")
     model_n = src.csv("evidence", "R03b_model_sample_sizes.csv")
-    trials = src.csv("evidence", "R01b_fixation_seconds_trial_level.csv")
+    full = src.csv("evidence", "R01f_trial_table_primary.csv")
     basis_qa = src.csv("models", "R13_area_basis_QA.csv")
     posthoc = src.csv("models", "R13b_enrichment_WWR_posthoc_by_area_basis.csv")
     head_scan = src.csv("models", "R14a_raw_head_orientation_column_scan.csv")
@@ -272,29 +347,52 @@ def step02(src: Source, scenes: dict[str, Any] | None) -> Step:
     step = Step(
         "Step02_AOI_Audit", "02_AOI_Audit.xlsx", "AOI area and enrichment audit", "AOI 面积与 Enrichment 审计", "R1-3",
         "AOI pixel areas are recomputed from the original AOI polygons and valid-scene masks of each scene image and "
-        "shown next to the area share the sealed enrichment actually used. Enrichment = ln(AOI share / AOI area "
-        "share), undefined (trial omitted) when the share is zero; no epsilon or pseudoconstant. Zero-fixation "
-        "counts and model sample sizes come from the primary eye sample. No spherical correction, head-pose "
-        "reconstruction or window-visibility time is computed in this step.",
+        "shown next to the area share the sealed enrichment actually used. Polygons are drawn one at a time to "
+        "measure overlaps within and between categories; vertices are listed in canvas pixels. Enrichment = "
+        "ln(AOI share / AOI area share), undefined (trial omitted) when the share is zero; no epsilon or "
+        "pseudoconstant. Zero-fixation counts and model sample sizes come from the primary eye sample. No "
+        "spherical correction, head-pose reconstruction or window-visibility time is computed in this step.",
         "按各场景原始 AOI 多边形和有效场景掩膜重新计算像素面积，并与封存 Enrichment 实际使用的面积占比并列。"
-        "Enrichment = ln（AOI 注视份额 / AOI 面积占比），份额为零时无定义并剔除该试次，不加 epsilon 或伪常数。"
-        "零注视计数与模型样本量来自眼动主样本。本步不做球面校正、头部姿态重建或窗户可见时长计算。",
-        "The original method is projected image-area normalisation; the table gives each AOI's area share per scene, "
-        "the zero-fixation counts by condition and the exact N of each model.",
-        "原方法为投影图像面积归一化；表中给出各场景 AOI 面积占比、各条件零注视计数及每个模型的确切样本量。",
+        "逐个多边形绘制以测量类内和类间重叠，顶点以画布像素列出。Enrichment = ln（AOI 注视份额 / AOI 面积占比），"
+        "份额为零时无定义并剔除该试次，不加 epsilon 或伪常数。零注视计数与模型样本量来自眼动主样本。"
+        "本步不做球面校正、头部姿态重建或窗户可见时长计算。",
+        "The original method is projected image-area normalisation; the tables give each AOI's area share per scene, "
+        "overlap and boundary checks, zero-fixation counts by condition and the exact N of each model.",
+        "原方法为投影图像面积归一化；表中给出各场景 AOI 面积占比、重叠与边界核查、各条件零注视计数及每个模型的确切样本量。",
         "Image-area share is not the solid angle subtended at the observer nor the time a region was in view; these "
         "three can differ in a 360-degree scene. The projection and head-pose questions await technical confirmation.",
         "图像面积占比不等于观察者所张立体角，也不等于区域处于视野内的时长；在 360° 场景中三者可能不同。"
         "投影方式与头部姿态问题待技术确认。",
     )
+    step.code = ["src/paper_analysis/revision/r1_models.py", "src/paper_analysis/revision/r1_evidence.py",
+                 "analysis/r/revision_r1_models.R"]
     labels = {}
     if image_map is not None and {"AOIImageID", "WWR", "Complexity"}.issubset(image_map.columns):
         pairs = image_map.drop_duplicates("AOIImageID")[["AOIImageID", "WWR", "Complexity"]]
-        labels = {r.AOIImageID: f"{r.Complexity}-{r.WWR}" for r in pairs.itertuples()}
+        labels = {str(r.AOIImageID): f"{r.Complexity}-{r.WWR}" for r in pairs.itertuples()}
+    if pixels is not None and geometry is not None:
+        keep = ["AOIImageID", "AOICategory", "PixelArea", "PixelAreaShare", "SealedAOIAreaShare", "SealedAreaBasis",
+                "GeometryStatus"]
+        area = pixels.merge(geometry[[c for c in keep if c in geometry]], on=["AOIImageID", "AOICategory"],
+                            how="left", validate="one_to_one")
+        area.insert(1, "Condition", area["AOIImageID"].astype(str).map(labels))
+        area_columns = ["AOIImageID", "Condition", "AOICategory", "Width_px", "Height_px", "TotalPixels",
+                        "ValidScenePixels", "ValidSceneReliable", "Polygons", "Vertices", "MaskPixels_used",
+                        "PixelArea", "PixelAreaShare", "SealedAOIAreaShare", "SealedAreaBasis", "Status"]
+        step.sheets.append(Sheet("AOI_Pixel_Area", area[[c for c in area_columns if c in area]], "R11c + R11_R12",
+                                 "PixelAreaShare = independent count; SealedAOIAreaShare = what the sealed enrichment "
+                                 "used; listed side by side, neither replaces the other"))
+        overlap_columns = ["AOIImageID", "Condition", "AOICategory", "Polygons", "UnionPixels_polygons",
+                           "SumOfPolygonPixels", "WithinCategoryOverlapPixels", "BetweenCategoryOverlapPixels_original",
+                           "BetweenCategoryOverlapPixels_after_resolution", "OverlapResolution",
+                           "MaskPixelsOutsideValidScene", "VerticesOutOfBounds", "BaseImageSize",
+                           "BaseImageMatchesCanvas"]
+        step.sheets.append(Sheet("AOI_Overlap_Check", area[[c for c in overlap_columns if c in area]], "R11c",
+                                 "Between-category overlap is per image (same value on each row of the image)"))
+    else:
+        step.sheets += [_sheet("AOI_Pixel_Area", None, "R11c + R11_R12"), _sheet("AOI_Overlap_Check", None, "R11c")]
     if geometry is not None:
-        geometry = geometry.assign(Condition=geometry["AOIImageID"].map(labels))
-        step.sheets.append(Sheet("AOI_Pixel_Area", geometry, "R11_R12",
-                                 "SphericalWeightedAreaShare is blank unless the projection is confirmed"))
+        geometry = geometry.assign(Condition=geometry["AOIImageID"].astype(str).map(labels))
         fig1 = geometry.loc[geometry["AOICategory"].isin(["Table", "Window", "Equipment"]),
                             ["AOIImageID", "AOICategory", "PixelAreaShare", "SealedAOIAreaShare", "GeometryStatus",
                              "Condition"]].copy()
@@ -304,27 +402,42 @@ def step02(src: Source, scenes: dict[str, Any] | None) -> Step:
         step.sheets.append(Sheet("Fig01_Data", fig1, "R11_R12"))
         step.result_table = (fig1.pivot_table(index="Label", columns="AOICategory", values="PixelAreaShare")
                              .mul(100).round(2).reset_index())
+        step.results.append(("Table below: AOI pixel area as % of valid scene pixels.",
+                             "下表：AOI 像素面积占有效场景像素的百分比。"))
     else:
-        step.sheets += [_sheet("AOI_Pixel_Area", None, "R11_R12"), _sheet("Fig01_Data", None, "R11_R12")]
-    step.sheets += [_sheet("Zero_Window_by_Cond_Round", zero_window, "R03a"),
-                    _sheet("Model_Sample_Size", model_n, "R03b")]
-    if trials is not None:
+        step.sheets.append(_sheet("Fig01_Data", None, "R11_R12"))
+    if full is not None:
+        trials = full[["Participant", "GlobalTrialOrder", "WWR", "Complexity", "Block", "Table_s", "Window_s",
+                       "Equipment_s", "ValidSceneFixation_s"]].copy()
         rows = []
-        for aoi, column in (("Table", "Table_s"), ("Window", "Window_s")):
+        for aoi, column in (("Table", "Table_s"), ("Window", "Window_s"), ("Equipment", "Equipment_s"),
+                            ("TotalTFD", "ValidSceneFixation_s")):
             values = pd.to_numeric(trials[column], errors="coerce")
-            frame = trials.assign(Zero=values.eq(0), Decidable=values.notna())
-            for (wwr, complexity), sub in frame.groupby(["WWR", "Complexity"]):
-                decidable = int(sub["Decidable"].sum())
+            trials[f"{aoi}Zero"] = values.eq(0).where(values.notna())
+            for (wwr, complexity), index in trials.groupby(["WWR", "Complexity"]).groups.items():
+                sub = values.loc[index]
+                structural = aoi == "Equipment" and complexity == "C0"
+                decidable = int(sub.notna().sum())
                 rows.append({"AOI": aoi, "WWR": wwr, "Complexity": complexity, "Trials": len(sub),
-                             "DecidableTrials": decidable, "UndecidableTrials": len(sub) - decidable,
-                             "ZeroTrials": int(sub["Zero"].sum()),
-                             "ZeroPercent": 100 * sub["Zero"].sum() / decidable if decidable else np.nan,
-                             "TotalTFDZeroTrials": int(sub["ValidSceneFixation_s"].eq(0).sum())})
+                             "DecidableTrials": np.nan if structural else decidable,
+                             "UndecidableTrials": np.nan if structural else len(sub) - decidable,
+                             "ZeroTrials": np.nan if structural else int(sub.eq(0).sum()),
+                             "ZeroPercent": np.nan if structural or not decidable else 100 * sub.eq(0).sum() / decidable,
+                             "Note": "structurally absent (no equipment in C0)" if structural
+                             else "denominator = decidable trials (value present)"})
         zero = _condition(pd.DataFrame(rows))
-        step.sheets += [Sheet("Zero_Fixation_Summary", zero, "R01b", "Denominator: trials whose value is "
-                              "decidable; true zeros are 0, missing values blank"), Sheet("Fig02_Data", zero, "R01b")]
+        trials = _missing_status(trials, ["Table_s", "Window_s", "Equipment_s", "ValidSceneFixation_s",
+                                          "TableZero", "WindowZero", "EquipmentZero", "TotalTFDZero"])
+        step.sheets += [Sheet("Zero_Fixation_Trials", _condition(trials), "R01f", "True zero = 0 s; missing = empty "
+                              "with _Status; C0 equipment structurally absent"),
+                        Sheet("Zero_Fixation_Summary", zero, "R01f", "Denominator: trials whose value is decidable"),
+                        Sheet("Fig02_Data", zero.loc[zero["AOI"].isin(["Table", "Window"])], "R01f")]
     else:
-        step.sheets += [_sheet("Zero_Fixation_Summary", None, "R01b"), _sheet("Fig02_Data", None, "R01b")]
+        step.sheets += [_sheet("Zero_Fixation_Trials", None, "R01f"), _sheet("Zero_Fixation_Summary", None, "R01f"),
+                        _sheet("Fig02_Data", None, "R01f")]
+    step.sheets += [_sheet("Zero_Window_by_Cond_Round", zero_window, "R03a"),
+                    _sheet("Model_Sample_Size", model_n, "R03b", "Rows actually entering each of the six core models; "
+                           "the companion LMMs use the same rows")]
     formula = pd.DataFrame([
         {"Outcome": "LogTableEnrichment", "Formula": "ln(TableShare / TableAreaShare)", "LogBase": "e",
          "AreaDenominator": "AOI pixels / valid scene pixels", "Epsilon": "none",
@@ -342,26 +455,38 @@ def step02(src: Source, scenes: dict[str, Any] | None) -> Step:
         basis = str(sealed.iloc[0]) if len(sealed) else None
         contrasts = posthoc.loc[posthoc["area_basis"].eq(basis)] if basis else posthoc
         step.sheets.append(Sheet("Enrichment_Contrasts", contrasts, "R13b",
-                                 "Sealed area basis; same post hoc as the sealed 11_WWR_posthoc_Holm (Holm over three)"))
+                                 "Sealed area basis. p.value = Holm over three pairs (as the sealed post hoc); "
+                                 "p.value.unadjusted = raw p; the CI columns of emmeans are Bonferroni-adjusted, the "
+                                 "*.unadjusted CI are not"))
     else:
         step.sheets.append(_sheet("Enrichment_Contrasts", posthoc, "R13b"))
     step.sheets.append(_sheet("Area_Basis_QA", basis_qa, "R13_area_basis_QA"))
+    step.sheets.append(_sheet("AOI_Polygon_Coordinates", vertices, "R11d", "One row per vertex; origin top-left of "
+                              "the AOI canvas, unit pixel; polygon and vertex order as in the AOI file"))
     pending = pd.DataFrame([{"Item": item, "Status": "Pending technical confirmation", "KnownFacts": ""} for item in (
         "Mathematical projection of the aSee Studio panorama mapping", "Area distortion and any official correction",
         "Pixel to solid-angle conversion", "Independent HMD pose: coordinate and time definition",
         "Pose recorded during tracking loss", "Feasibility of AOI visible-time computation")])
+    for item in ("aSee Studio version", "Original panoramas and the automatically mapped base images",
+                 "Operation screenshots and project file", "Whirligig / SteamVR settings",
+                 "Initial orientation: whether identical for all scenes, and the evidence",
+                 "Documentation of exported fields and coordinate system"):
+        pending.loc[len(pending)] = {"Item": item, "Status": "Author input needed",
+                                     "KnownFacts": "not in the analysis data; record the source when supplied"}
+    pending.loc[len(pending)] = {"Item": "Gaze Direction / Gaze Origin XYZ", "Status": "Known",
+                                 "KnownFacts": "eye-in-head gaze vectors, not head pose"}
     if head_scan is not None:
         pending.loc[len(pending)] = {"Item": "Raw export columns matching head/pose patterns (R14a)",
                                      "Status": "Scanned", "KnownFacts": "; ".join(
                                          head_scan.get("Column", pd.Series(dtype=str)).dropna().astype(str))[:500]
                                      or "none found"}
     step.sheets.append(Sheet("Projection_Audit", pending, "R14a + pending list",
-                             "Gaze Direction / Origin XYZ is not head pose"))
+                             "Three different quantities: 2-D image area, spherical solid angle, actual exposure"))
     if scenes:
         rows = []
         for image_id, entry in scenes.items():
             scene = entry["scene"]
-            label = labels.get(image_id, image_id)
+            label = labels.get(str(image_id), image_id)
             folder = Path("Assets") / re.sub(r"[^A-Za-z0-9_.-]", "_", str(image_id))
             base = None
             if scene.base_image is not None:
@@ -379,11 +504,16 @@ def step02(src: Source, scenes: dict[str, Any] | None) -> Step:
                              "BaseImage": base.as_posix() if base else None, "Color": colors.get(name, "#000000"),
                              "Width_px": scene.width, "Height_px": scene.height,
                              "ForwardX_px": scene.width / 2,
+                             "VertexTable": "AOI_Polygon_Coordinates (filter AOIImageID, AOICategory = Layer)",
                              "ForwardRule": "panorama centre = forward direction at onset (to be confirmed)",
                              "BoundaryRule": "mask contour at 0.5; masks derived from the original AOI polygons"})
         step.sheets.append(Sheet("Fig03_Data", pd.DataFrame(rows), "scene_aoi_mapping"))
+        if not any(entry["scene"].base_image is not None for entry in scenes.values()):
+            step.unresolved.append("No base images are listed in the scene mapping (BaseImageFile); Fig03 shows "
+                                   "outlines and masks only.")
     else:
-        step.sheets.append(Sheet("Fig03_Data", _blocked("scene masks", "scene masks not loaded; pass --models-config"), "scene_aoi_mapping"))
+        step.sheets.append(Sheet("Fig03_Data", _blocked("scene masks", "scene masks not loaded; pass "
+                                                        "--models-config"), "scene_aoi_mapping"))
     step.figures += [
         Figure("Fig01", "bar_by_image", "AOI pixel area share per scene image", "各场景图像 AOI 像素面积占比"),
         Figure("Fig02", "zero_share_by_condition", "Trials with zero table or window fixation by condition",
@@ -392,16 +522,30 @@ def step02(src: Source, scenes: dict[str, Any] | None) -> Step:
                "line = panorama centre", "各场景底图叠加原始 AOI 轮廓与有效场景掩膜；虚线为全景中心"),
     ]
     step.unresolved += ["Projection, solid angle, head pose and visible time: pending technical confirmation.",
+                        "Projection facts (software version, settings, initial orientation): author input needed.",
                         "Wording of the window-enrichment result: see Author_Writing_Notes item 4, and check it "
                         "against Enrichment_Contrasts of this run."]
     return step
 
 
+QC_RULE = pd.DataFrame([
+    {"Item": "Metric", "Rule": "ValidTrackingRatio = valid samples / all samples of the trial recording"},
+    {"Item": "Valid sample", "Rule": "both eyes flagged valid (Validity Left and Right accepted) and gaze "
+                                     "coordinates present and non-negative"},
+    {"Item": "Threshold", "Rule": "trial retained when ValidTrackingRatio >= 0.60 (boundary included)"},
+    {"Item": "Additional rules", "Rule": "trial also excluded when share conservation fails or a fixation has "
+                                         "conflicting coordinates; missing CSV = not recorded"},
+    {"Item": "Not used", "Rule": "the software Tracking Ratio[%] is recorded (SoftwareTrackingRatio) but not used for "
+                                 "retention"},
+    {"Item": "Sensitivity flags", "Rule": "TrackingPass_0.50 / TrackingPass_0.70 when present in the sealed QC table"},
+    {"Item": "Source", "Rule": "paper_analysis.teacher.eye.recompute_tracking_quality and run_eye_stage2"},
+])
+
+
 def step03(src: Source) -> Step:
     status = src.csv("evidence", "R06d_eye_trial_status.csv")
-    by_condition = src.csv("evidence", "R06a_eye_retention_by_condition_round.csv")
+    margins = src.csv("evidence", "R06r_retention_margins.csv")
     reasons = src.csv("evidence", "R06b_eye_exclusion_reasons_by_condition_round.csv")
-    overall = src.csv("evidence", "R06c_eye_retention_overall.csv")
     tracking = src.csv("evidence", "R06t_tracking_quality_by_condition_round.csv")
     order = src.csv("evidence", "R07b_presentation_order_by_round.csv")
     groups = src.csv("evidence", "R07_sequence_group_counts.csv")
@@ -411,11 +555,14 @@ def step03(src: Source) -> Step:
         "Step03_EyeTracking_QC", "03_EyeTracking_QC.xlsx", "Retention, exclusion and sequence",
         "数据保留、排除与呈现顺序", "R1-6",
         f"Every registered trial ({registered}) is listed with its eye-tracking status from the "
-        "original QC. Retention is reported by condition, round and condition x round against the full registered "
-        "denominator. Reasons are the original QC log entries; trials with several logged reasons keep all of "
-        "them. Tracking quality is also described inside retained trials, because loss while looking at a window "
-        "would bias the share without changing retention. Presentation order is read from the trial mapping.",
-        f"逐条列出全部登记试次（{registered}）及其原始 QC 眼动状态。保留率按条件、轮次及条件×轮次报告，分母为全部登记试次。"
+        "original QC, the analysis and the software tracking ratio, the 50/70% flags where the sealed QC has them, "
+        "the raw-file status and the exclusion level. Retention is reported by condition, round, condition x round "
+        "and participant, against the registered denominator and against the eye-sample participants. Reasons are "
+        "the original QC log entries; trials with several logged reasons keep all of them. Tracking quality is also "
+        "described inside retained trials, because loss while looking at a window would bias the share without "
+        "changing retention. Presentation order is read from the trial mapping.",
+        f"逐条列出全部登记试次（{registered}）的原始 QC 眼动状态、分析用与软件追踪比例、封存 QC 中已有的 50/70% 标记、"
+        "原始文件状态及排除层级。保留率按条件、轮次、条件×轮次和参与者报告，分母分别为全部登记试次和眼动样本参与者。"
         "排除原因取自原始 QC 记录，多个原因的试次全部保留。由于看窗户时的追踪丢失不会改变保留率却会使份额产生偏差，"
         "因此同时描述保留试次内部的追踪质量。呈现顺序取自试次映射表。",
         "The distribution of data loss over conditions and rounds, the logged reasons, and the order of scenes and "
@@ -425,10 +572,8 @@ def step03(src: Source) -> Step:
         "a primary-reason hierarchy is not imposed because the QC log does not define one.",
         "仅为描述。不能证明随机缺失，也不能排除与头部转向相关的丢失；QC 记录未定义主要原因层级，因此不强行设定。",
     )
-    step.sheets += [_sheet("All_Registered_Trials", status, "R06d"),
-                    _sheet("Retention_by_Cond_Round", by_condition, "R06a"), _sheet("Retention_Overall", overall, "R06c"),
-                    _sheet("Exclusion_Reasons", reasons, "R06b"), _sheet("Tracking_Ratio_Statistics", tracking, "R06t"),
-                    _sheet("Sequence_Order", order, "R07b"), _sheet("Sequence_Participants", groups, "R07")]
+    step.code = ["src/paper_analysis/revision/r1_evidence.py", "src/paper_analysis/teacher/eye.py"]
+    step.sample.append((f"Registered: {registered}.", f"登记：{registered}。"))
     if status is not None:
         status = status.copy()
         status["Included"] = status["Included"].astype(str).str.lower().isin(["true", "1"])
@@ -436,16 +581,15 @@ def step03(src: Source) -> Step:
         status["ReasonCount"] = status["LoggedReasons"].fillna("").map(lambda v: len([r for r in v.split(";") if r]))
         status["PrimaryReason"] = np.where(status["Included"], "retained",
                                            np.where(status["ReasonCount"].eq(1), status["LoggedReasons"],
-                                                    "multiple logged reasons (hierarchy not defined)"))
+                                                    "Unknown (several logged reasons; hierarchy not defined)"))
+        name = f"All_{len(status)}_Trials"
+        step.sheets.append(Sheet(name, _missing_status(status, ["ValidTrackingRatio", "SoftwareTrackingRatio",
+                                                                "RecordingDuration"]), "R06d",
+                                 "Planned = trial mapping; recorded = processed by eye QC (RawFileStatus)"))
         participant = (status.groupby("Participant").agg(RegisteredTrials=("Included", "size"),
                                                          RetainedTrials=("Included", "sum")).reset_index())
-        participant["RetentionPercent"] = 100 * participant["RetainedTrials"] / participant["RegisteredTrials"]
-        participant["NoRetainedTrial"] = participant["RetainedTrials"].eq(0)
-        step.sheets += [Sheet("Participant_Retention", participant, "R06d"),
-                        Sheet("Primary_Reason", status[["Participant", "GlobalTrialOrder", "WWR", "Complexity", "Block",
-                                                        "LoggedReasons", "ReasonCount", "PrimaryReason"]], "R06d")]
-        none = participant.loc[participant["NoRetainedTrial"]]
-        some = participant.loc[~participant["NoRetainedTrial"]]
+        none = participant.loc[participant["RetainedTrials"].eq(0)]
+        some = participant.loc[participant["RetainedTrials"].gt(0)]
         flow = pd.DataFrame([
             {"Order": 0, "Node": "Registered", "Participants": len(participant), "Trials": len(status)},
             {"Order": 1, "Node": "Participants without any retained trial", "Participants": len(none),
@@ -458,25 +602,48 @@ def step03(src: Source) -> Step:
         fig4 = status[["Participant", "GlobalTrialOrder", "WWR", "Complexity", "Block", "ValidTrackingRatio"]].assign(
             Retained=status["Included"], Threshold=TRACKING_THRESHOLD,
             Sample="all registered trials with a computable ratio")
-        step.sheets.append(Sheet("Fig04_Data", fig4.loc[fig4["ValidTrackingRatio"].notna()], "R06d"))
-        total = overall.iloc[0] if overall is not None and len(overall) else None
-        if total is not None:
-            step.results.append((
-                f"Retained {int(total['IncludedTrials'])} of {int(total['RegisteredTrials'])} trials "
-                f"({total['RetentionPercent']:.2f}%) from {int(total['IncludedParticipants'])} of "
-                f"{int(total['RegisteredParticipants'])} participants.",
-                f"保留 {int(total['RegisteredParticipants'])} 人中的 {int(total['IncludedParticipants'])} 人、"
-                f"{int(total['RegisteredTrials'])} 个试次中的 {int(total['IncludedTrials'])} 个"
-                f"（{total['RetentionPercent']:.2f}%）。"))
+        step.sheets.append(Sheet("Fig04_Data", fig4.loc[fig4["ValidTrackingRatio"].notna()], "R06d",
+                                 f"{int(fig4['ValidTrackingRatio'].isna().sum())} registered trials have no ratio"))
+        overall = int(status["Included"].sum())
+        step.results.append((f"Retained {overall} of {len(status)} trials ({100 * overall / len(status):.2f}%) from "
+                             f"{len(some)} of {len(participant)} participants.",
+                             f"保留 {len(participant)} 人中的 {len(some)} 人、{len(status)} 个试次中的 {overall} 个"
+                             f"（{100 * overall / len(status):.2f}%）。"))
     else:
-        step.sheets += [_sheet("Fig01_Data", None, "R06d"), _sheet("Fig04_Data", None, "R06d")]
-    if by_condition is not None:
-        fig2 = _condition(by_condition.assign(Block=by_condition["Block"].astype(str)))
-        step.sheets.append(Sheet("Fig02_Data", fig2, "R06a"))
+        step.sheets += [_sheet("All_Registered_Trials", None, "R06d"), _sheet("Fig01_Data", None, "R06d"),
+                        _sheet("Fig04_Data", None, "R06d")]
+    if margins is not None:
+        for sheet, margin, note in (("Participant_Retention", "participant", ""),
+                                    ("Retention_by_Condition", "condition", ""),
+                                    ("Retention_by_Round", "round", ""),
+                                    ("Condition_Round", "condition_round", "RegisteredParticipants shows whether "
+                                     "every cell has all participants"),
+                                    ("Retention_Overall", "overall", "")):
+            part = margins.loc[margins["Margin"].eq(margin)].dropna(axis=1, how="all")
+            if "WWR" in part:
+                part = _condition(part)
+            step.sheets.append(Sheet(sheet, part, "R06r", ("Two denominators: all_registered and "
+                                                            "eye_sample_participants. " + note).strip()))
+        cells = margins.loc[margins["Margin"].eq("condition_round") & margins["Denominator"].eq("all_registered")]
+        fig2 = _condition(cells.assign(Block=cells["Block"].astype(str)))
+        step.sheets.append(Sheet("Fig02_Data", fig2, "R06r"))
         step.result_table = fig2.pivot_table(index="Condition", columns="Block", values="RetentionPercent") \
             .reindex(list(CONDITION_ORDER)).round(1).reset_index()
+        if not margins["CountsConsistent"].astype(str).str.lower().eq("true").all():
+            step.unresolved.append("Retention counts do not add up in some cells (CountsConsistent = False).")
     else:
-        step.sheets.append(_sheet("Fig02_Data", None, "R06a"))
+        step.sheets += [_sheet(n, None, "R06r") for n in ("Participant_Retention", "Retention_by_Condition",
+                                                         "Retention_by_Round", "Condition_Round", "Retention_Overall",
+                                                         "Fig02_Data")]
+    step.sheets += [_sheet("Exclusion_Reasons", reasons, "R06b", "A trial with several logged reasons counts once "
+                           "per reason"),
+                    _sheet("Tracking_Ratio_Statistics", tracking, "R06t", "Retained and non-retained trials; "
+                           "Trials - TrialsWithValue = missing"),
+                    _sheet("Sequence_Order", order, "R07b", "Actual order from the trial mapping; the planned order "
+                           "of the experiment program is not in the data (author input)"),
+                    _sheet("Sequence_Participants", groups, "R07", "registered_all, eye_primary, eeg_common_qc and "
+                           "questionnaire_manuscript when the questionnaire stage ran"),
+                    Sheet("QC_Rule", QC_RULE, "code", "The 60% rule as implemented")]
     step.sheets.append(Sheet("Fig03_Data", _condition(reasons), "R06b",
                              "A trial with several logged reasons counts once per reason")
                        if reasons is not None else _sheet("Fig03_Data", None, "R06b"))
@@ -488,30 +655,42 @@ def step03(src: Source) -> Step:
         Figure("Fig04", "tracking_distribution", "Valid tracking ratio of all trials with a computable ratio; dashed "
                "line = 60% criterion", "所有可计算追踪比例试次的分布；虚线为 60% 阈值"),
     ]
-    step.unresolved += ["Primary-reason hierarchy: needs the original QC definition from the authors.",
-                        "50%/70% threshold status: the original 50%/70% sensitivity sample flags are not part of this "
-                        "run's tables; the 60% criterion is the registered one.",
+    step.unresolved += ["Primary-reason hierarchy: needs the original QC definition from the authors; trials with "
+                        "several reasons are marked Unknown.",
+                        "Planned scene order of the experiment program: author input (actual order is reported).",
                         "Head-turn related loss: pending technical confirmation of pose recording during tracking loss."]
+    if status is not None and not any(c.startswith("TrackingPass") for c in status.columns):
+        step.unresolved.append("The sealed QC table has no 50%/70% flags in this run.")
     return step
 
 
 def step04(src: Source) -> Step:
     effects = src.csv("models", "R10h_table2_effects_full_vs_first_round.csv")
+    trials = src.csv("models", "R10_input_first_round_trials.csv")
     fixed = src.csv("models", "R10b_first_round_vs_full_fixed_effects.csv")
     cr2 = src.csv("models", "R10g_first_round_vs_full_CR2.csv")
     diagnostics = src.csv("models", "R10c_first_round_vs_full_diagnostics.csv")
     contrasts = src.csv("models", "R10a_first_round_vs_full_contrasts.csv")
     check = src.csv("models", "R10d_R13e_refit_reproduction_check.csv")
+    beta_fixed = src.csv("models", "R10i_ordered_beta_full_vs_first_round.csv")
+    beta_diagnostics = src.csv("models", "R10j_ordered_beta_diagnostics.csv")
+    beta_check = src.csv("models", "R10k_ordered_beta_refit_check.csv")
     step = Step(
         "Step04_First_Round", "04_First_Round.xlsx", "First-round-only sensitivity", "仅第一轮敏感性分析", "R1-6",
         "The first-round analysis that was conducted (registered LMM on round 1, Block term dropped) is refitted "
         "and checked against the sealed Sensitivity_Block1 coefficients before any estimate is reported. Each "
-        "Table 2 effect is given for the full sample and round 1 with model-based and CR2 confidence intervals. "
-        "Full-sample ordered-beta estimates are listed on their own logit scale; no first-round ordered-beta model "
-        "was part of the conducted analysis and none is added.",
+        "Table 2 effect is given for the full sample and round 1 with model-based and CR2 confidence intervals "
+        "(CR2: robust SE with Satterthwaite df). Adjusted p values are copied from the sealed tables where they "
+        "exist, never recomputed. Ordered-beta estimates are listed on their own logit scale. The full-sample "
+        "ordered-beta values are the sealed primary (Family A) estimates. The first-round ordered-beta values "
+        "come from a supplementary refit made in this revision with the same model (Block dropped because it "
+        "is constant); it is used only because its full-sample fit reproduces the sealed Family A coefficients "
+        "(Ordered_Beta_Refit_Check). It is not an original result.",
         "对已开展的第一轮分析（第一轮数据上的登记 LMM，去掉 Block 项）重新拟合，并在报告任何估计前与封存的 Sensitivity_Block1 "
-        "系数核对。Table 2 每个效应分别给出完整样本与第一轮的模型 CI 和 CR2 CI。完整样本 ordered-beta 估计按其 logit 尺度单列；"
-        "原第一轮分析不含 ordered-beta，本步也不新增。",
+        "系数核对。Table 2 每个效应分别给出完整样本与第一轮的模型 CI 和 CR2 CI（CR2：稳健 SE 与 Satterthwaite 自由度）。"
+        "校正后 p 值仅从封存表中复制，不重新计算。Ordered-beta 估计按其 logit 尺度单列。完整样本 ordered-beta 为封存的主模型"
+        "（Family A）估计；第一轮 ordered-beta 为本轮修改中用同一模型补充拟合（Block 为常数故去掉），仅因其完整样本拟合复现了"
+        "封存 Family A 系数（见 Ordered_Beta_Refit_Check）才使用；它不是原有结果。",
         "Whether the size and direction of each principal effect in round 1 is comparable with the full analysis.",
         "第一轮中各主要效应的大小和方向是否与完整分析相当。",
         "Round 1 is a subset of the full data, not an independent sample; overlapping CIs or equal signs do not "
@@ -520,20 +699,39 @@ def step04(src: Source) -> Step:
         "第一轮是完整数据的子集而非独立样本；CI 重叠或方向一致不等于等效。第一轮仍有六个场景且每个场景后都问 S3，"
         "不能排除重复提问的全部影响。",
     )
-    step.sheets += [_sheet("Effect_Comparison", effects, "R10h"),
+    step.code = ["src/paper_analysis/revision/r1_models.py", "analysis/r/revision_r1_models.R",
+                 "src/paper_analysis/revision/validation.py"]
+    if trials is not None:
+        step.sample.append((f"Round 1: {trials['Participant'].nunique()} participants, {len(trials)} trials; model N "
+                            "per outcome in Model_Sample_Size.",
+                            f"第一轮：{trials['Participant'].nunique()} 人、{len(trials)} 个试次；各结局模型样本量见 "
+                            "Model_Sample_Size。"))
+    step.sheets += [_sheet("First_Round_Trial_Data", trials, "R10_input"),
+                    _sheet("Effect_Comparison", effects, "R10h", "One row per effect x layer x sample; SealedAdjustedP "
+                           "copied from the sealed table named in SealedAdjustedPSource"),
                     _sheet("Full_Model_Results", fixed.loc[fixed["model"].astype(str).str.endswith("_full")]
                            if fixed is not None else None, "R10b"),
                     _sheet("Round1_Model_Results", fixed.loc[fixed["model"].astype(str).str.endswith("_first_round")]
                            if fixed is not None else None, "R10b"),
                     _sheet("CR2_Results", cr2, "R10g"), _sheet("Model_Sample_Size", diagnostics, "R10c"),
                     _sheet("WWR_Complexity_Contrasts", contrasts, "R10a"),
-                    _sheet("Refit_Reproduction_Check", check, "R10d_R13e")]
+                    _sheet("Refit_Reproduction_Check", check, "R10d_R13e"),
+                    _sheet("Ordered_Beta_Refit", beta_fixed, "R10i", "Supplementary refit of the primary ordered-"
+                           "beta model (revision); full-sample rows exist only to verify it"),
+                    _sheet("Ordered_Beta_Diagnostics", beta_diagnostics, "R10j"),
+                    _sheet("Ordered_Beta_Refit_Check", beta_check, "R10k", "Full-sample refit vs sealed Family A")]
+    if effects is not None:
+        step.sheets.append(Sheet("Round1_Ordered_Beta", effects.loc[effects["Layer"].eq("ordered-beta")
+                                                                    & effects["Sample"].eq("first_round")], "R10h",
+                                 "Round-1 ordered-beta rows of Effect_Comparison; Status says whether the "
+                                 "supplementary refit was used"))
     if effects is not None:
         for fid, rows in (("Fig01", effects["Layer"].eq("ordered-beta")),
                           ("Fig02", effects["Inference"].eq("CR2, Satterthwaite df"))):
             layer = effects.loc[rows]
-            if layer["Status"].eq("estimated").any():
-                note = ("Only the full-sample layer exists; the first-round rows record why" if fid == "Fig01"
+            if layer["Status"].astype(str).str.startswith("estimated").any():
+                note = ("Full sample: sealed Family A; round 1: supplementary refit (see Status). Rows not "
+                        "estimated state why and are not drawn" if fid == "Fig01"
                         else "Non-estimated rows state why; they are not drawn")
                 step.sheets.append(Sheet(f"{fid}_Data", layer, "R10h", note))
             else:
@@ -553,8 +751,8 @@ def step04(src: Source) -> Step:
     else:
         step.sheets += [_sheet("Fig01_Data", None, "R10h"), _sheet("Fig02_Data", None, "R10h")]
     step.figures += [
-        Figure("Fig01", "forest", "Ordered-beta (logit scale), full sample; first-round ordered-beta not fitted",
-               "Ordered-beta（logit 尺度）完整样本；第一轮未拟合 ordered-beta"),
+        Figure("Fig01", "forest", "Ordered-beta (logit scale): full sample (sealed) vs round 1 (supplementary "
+               "refit), one panel per outcome", "Ordered-beta（logit 尺度）：完整样本（封存）与第一轮（补充拟合），每个结局单独分面"),
         Figure("Fig02", "forest", "LMM with CR2 95% CI, full sample vs round 1, one panel and scale per outcome",
                "LMM + CR2 95% CI：完整样本与第一轮，每个结局单独分面与尺度"),
     ]
@@ -565,63 +763,102 @@ def step04(src: Source) -> Step:
 
 
 def step05(src: Source) -> Step:
-    matched = src.csv("models", "R08_input_S3_eye_trials.csv")
+    matched = src.csv("models", "R08m_matched_trials_all_fields.csv")
     unmatched = src.csv("models", "R08f_S3_eye_unmatched_records.csv")
     distribution = src.csv("models", "R08g_S3_distribution.csv")
     people = src.csv("models", "R08h_S3_participant_variability.csv")
-    decision = src.csv("questionnaire", "Q03_sample_decision.csv")
     overlap = src.csv("models", "R15d_cross_modality_overlap.csv")
+    questionnaire = src.csv("questionnaire", "Q05_model_input.csv")
+    decision = src.csv("questionnaire", "Q03_sample_decision.csv")
+    eye = src.csv("evidence", "R01f_trial_table_primary.csv")
     step = Step(
         "Step05_Subjective_Gaze_Matching", "05_Subjective_Gaze_Matching.xlsx", "Subjective-gaze matching (data "
         "preparation)", "主客观匹配（仅数据准备）", "R1-2",
         "Questionnaire trials (manuscript sample) and primary eye trials are matched one to one by participant and "
         "global trial order, never by row position; matched trials must agree on WWR and equipment (the stage stops "
-        "otherwise). Unmatched records of both sides are listed with the reason. S3 (1-7; higher = easier to keep "
-        "attention on the table area) is described per participant.",
+        "otherwise), and round, position and sequence are cross-checked against the eye table. Unmatched records of "
+        "both sides are listed with the reason. S3 is described per participant.",
         "问卷试次（论文样本）与眼动主样本试次按参与者和全局试次序号一对一匹配，不按行号；匹配试次的 WWR 与设备条件必须一致"
-        "（否则阶段停止）。两端未匹配记录及原因逐条列出。按参与者描述 S3（1–7，分高 = 更易维持对球台区域的注意）。",
-        "The size of the matched sample and how much S3 varies within a person, which determines whether a "
-        "within-person analysis is feasible.",
-        "匹配样本规模及 S3 的个体内变异，决定个体内分析是否可行。",
+        "（否则阶段停止），轮次、位置与序列另与眼动表交叉核对。两端未匹配记录及原因逐条列出。按参与者描述 S3。",
+        "The size of the matched sample, the availability of every indicator, and how much S3 varies within a "
+        "person, which determines whether a within-person analysis is feasible.",
+        "匹配样本规模、各指标的可用性及 S3 的个体内变异，决定个体内分析是否可行。",
         "Data preparation only: no correlation or model is part of this step, and no conclusion on agreement or "
         "divergence between self-report and gaze follows from it.",
         "仅为数据准备：本步不计算相关、不拟合模型，不能据此得出主客观一致或分异的结论。",
     )
+    step.code = ["src/paper_analysis/revision/r1_models.py", "src/paper_analysis/revision/questionnaire_manuscript.py"]
     if matched is not None:
-        keep = [c for c in matched.columns if not re.search(r"_(within|between|withincond)10$", c)]
-        step.sheets.append(Sheet("Matched_Trial_Data", matched[keep], "R08_input",
-                                 "Centred predictors removed: no centring choice is made in this step"))
+        values = [c for c in matched.columns if c not in ("Participant", "GlobalTrialOrder", "WWR", "Complexity",
+                                                          "Block", "PositionWithinBlock", "OrderGroup",
+                                                          "ExperienceGroup", "Gender", "AOIImageID")]
+        step.sheets.append(Sheet("Matched_Trial_Data", _missing_status(matched, values), "R08m",
+                                 "One row per matched trial; no centring is applied in this step"))
         cond = _condition(matched.groupby(["WWR", "Complexity", "Block"]).agg(
             Trials=("Participant", "size"), Participants=("Participant", "nunique")).reset_index())
-        step.sheets.append(Sheet("Condition_Summary", cond, "R08_input"))
+        step.sheets.append(Sheet("Condition_Summary", cond, "R08m"))
+        rows = []
+        for column in values:
+            present = pd.to_numeric(matched[column], errors="coerce").notna() if column != "ValidTrackingDuration_s" \
+                else matched[column].notna()
+            rows.append({"Indicator": column, "TrialsNonMissing": int(present.sum()),
+                         "ParticipantsNonMissing": int(matched.loc[present, "Participant"].nunique()),
+                         "TrialsMissing": int((~present).sum())})
+        both = pd.to_numeric(matched["S3"], errors="coerce").notna() & pd.to_numeric(
+            matched["TableShare"], errors="coerce").notna()
+        rows.append({"Indicator": "S3 and TableShare both present", "TrialsNonMissing": int(both.sum()),
+                     "ParticipantsNonMissing": int(matched.loc[both, "Participant"].nunique()),
+                     "TrialsMissing": int((~both).sum())})
+        step.sheets.append(Sheet("Indicator_Availability", pd.DataFrame(rows), "R08m"))
+        if eye is not None:
+            keys = ["Participant", "GlobalTrialOrder"]
+            check_columns = [c for c in ("Block", "PositionWithinBlock", "OrderGroup") if c in matched and c in eye]
+            cross = matched[keys + check_columns].merge(eye[keys + check_columns], on=keys, how="left",
+                                                        suffixes=("_questionnaire", "_eye"), validate="one_to_one")
+            summary = [{"Field": c, "Compared": int(cross[f"{c}_eye"].notna().sum()),
+                        "Disagreements": int((cross[f"{c}_eye"].notna() & cross[f"{c}_questionnaire"].astype(str).ne(
+                            cross[f"{c}_eye"].astype(str))).sum())} for c in check_columns]
+            step.sheets.append(Sheet("Match_Consistency", pd.DataFrame(summary), "R08m vs R01f",
+                                     "WWR and equipment are enforced by the stage; these fields are cross-checked"))
+            if any(s["Disagreements"] for s in summary):
+                step.unresolved.append("Some matched trials disagree on round, position or sequence "
+                                       "(Match_Consistency).")
+        step.sample.append((f"Matched: {matched['Participant'].nunique()} participants, {len(matched)} trials.",
+                            f"匹配：{matched['Participant'].nunique()} 人、{len(matched)} 个试次。"))
     else:
-        step.sheets += [_sheet("Matched_Trial_Data", None, "R08_input"), _sheet("Condition_Summary", None, "R08_input")]
-    step.sheets += [_sheet("Unmatched_Records", unmatched, "R08f"), _sheet("Participant_Summary", people, "R08h"),
+        step.sheets += [_sheet(n, None, "R08m") for n in ("Matched_Trial_Data", "Condition_Summary",
+                                                         "Indicator_Availability")]
+    step.sheets += [_sheet("Questionnaire_Source", questionnaire, "Q05", "Questionnaire trials of the manuscript "
+                           "sample as used by the models"),
+                    _sheet("EyeTracking_Source", eye, "R01f", "Primary eye trials"),
+                    _sheet("Unmatched_Records", unmatched, "R08f"), _sheet("Participant_Summary", people, "R08h"),
                     _sheet("S3_Distribution", distribution, "R08g"), _sheet("Questionnaire_Sample", decision, "Q03")]
     if matched is not None and overlap is not None:
-        # All three counts come from the models stage, which read both samples itself.
         nodes = {"questionnaire": "Questionnaire sample", "eye_primary": "Primary eye sample",
                  "eye_primary + questionnaire": "Matched (S3 and eye)"}
         flow = overlap.loc[overlap["Samples"].isin(nodes)].copy()
         flow["Order"] = flow["Samples"].map(list(nodes).index)
         flow = flow.assign(Node=flow["Samples"].map(nodes), Participants=flow["ParticipantsWithMatchedTrials"],
                            Trials=flow["MatchedTrials"]).sort_values("Order")
-        if len(flow) != 3 or int(flow["Trials"].iloc[2]) != len(matched):
-            raise StageBlockedError("R15d sample counts do not agree with R08_input; re-run r1-models")
         step.sheets.append(Sheet("Fig01_Data", flow[["Order", "Node", "Participants", "Trials"]], "R15d",
                                  "Counts of the samples as read by the models stage"))
         step.results.append((f"Matched {len(matched)} trials from {matched['Participant'].nunique()} participants.",
                              f"匹配 {matched['Participant'].nunique()} 人、{len(matched)} 个试次。"))
     else:
-        step.sheets.append(_sheet("Fig01_Data", None, "R15d; R08_input"))
+        step.sheets.append(_sheet("Fig01_Data", None, "R15d; R08m"))
     if people is not None:
         flat = int(people["NoWithinPersonVariation"].astype(str).str.lower().eq("true").sum())
-        step.results.append((f"{flat} participant(s) gave the same S3 on every matched trial.",
-                             f"{flat} 名参与者在所有匹配试次中 S3 评分相同。"))
+        single = int(people["SingleMatchedTrial"].astype(str).str.lower().eq("true").sum()) \
+            if "SingleMatchedTrial" in people else 0
+        step.results.append((f"{flat} participant(s) gave the same S3 on every matched trial; {single} have a single "
+                             "matched trial. None is excluded here.",
+                             f"{flat} 名参与者在所有匹配试次中 S3 评分相同；{single} 名只有一个匹配试次。本步不排除任何人。"))
     step.sheets.append(_sheet("Fig02_Data", distribution, "R08g"))
     if decision is not None and "DecisionSource" in decision and decision["DecisionSource"].eq("reconstructed_unique").any():
         step.unresolved.append("The questionnaire exclusion list was reconstructed from reported statistics (unique "
                                "solution) and awaits the authors' confirmation.")
+    step.unresolved.append("S3 wording and direction (1-7, higher = easier to keep attention on the table area) must "
+                           "be checked against the questionnaire form by the authors.")
     step.figures += [Figure("Fig01", "flow", "Questionnaire, eye and matched samples", "问卷、眼动与匹配样本"),
                      Figure("Fig02", "s3_distribution", "S3 distribution: all questionnaire trials vs matched trials",
                             "S3 分布：全部问卷试次与匹配试次")]
@@ -735,13 +972,17 @@ def _report(path: Path, step: Step, status: list[dict]) -> None:
     sections = [
         ("Reviewer point / 对应审稿意见", step.reviewer, step.reviewer),
         ("Data and method / 数据来源及方法", step.method_en, step.method_zh),
-        ("What it answers / 能回答的问题", step.supports_en, step.supports_zh),
     ]
     for heading, en, zh in sections:
         doc.add_heading(heading, level=2)
         doc.add_paragraph(en)
         if zh != en:
             doc.add_paragraph(zh)
+    doc.add_heading("Sample / 样本", level=2)
+    for en, zh in step.sample or [("See the sheets of the workbook for the N of every table.",
+                                   "各表样本量见工作簿。")]:
+        doc.add_paragraph(en)
+        doc.add_paragraph(zh)
     doc.add_heading("Results / 真实结果", level=2)
     for en, zh in step.results:
         doc.add_paragraph(en)
@@ -760,7 +1001,10 @@ def _report(path: Path, step: Step, status: list[dict]) -> None:
     for figure in step.figures:
         doc.add_paragraph(f"{figure.fid}: {figure.caption_en}")
         doc.add_paragraph(f"{figure.fid}：{figure.caption_zh}")
-    doc.add_heading("Limits / 不能支持的结论", level=2)
+    doc.add_heading("Conclusions supported / 能支持的结论", level=2)
+    doc.add_paragraph(step.supports_en)
+    doc.add_paragraph(step.supports_zh)
+    doc.add_heading("Conclusions not supported / 不能支持的结论", level=2)
     doc.add_paragraph(step.limits_en)
     doc.add_paragraph(step.limits_zh)
     doc.add_heading("Unresolved / 未解决事项", level=2)
@@ -779,12 +1023,14 @@ def _run_script(python: str, script: Path) -> tuple[bool, str]:
     return result.returncode == 0, (result.stderr or result.stdout)[-400:]
 
 
-def write_step(out: Path, step: Step, *, audit_base: pd.DataFrame, python: str) -> list[dict]:
+def write_step(out: Path, step: Step, *, audit_base: pd.DataFrame, python: str,
+               provenance: dict[str, Any] | None = None) -> list[dict]:
     step_dir = out / step.folder
     step_dir.mkdir(parents=True)
     (step_dir / "Figures").mkdir()
     (step_dir / "Scripts").mkdir()
     written_assets = _write_assets(step_dir, step.assets)
+    _write_provenance(step_dir / "Scripts", step, provenance)
     # Data sheets in the order built, then one FigXX_Data sheet per figure in figure order.
     step.sheets = ([s for s in step.sheets if not re.fullmatch(r"Fig\d+_Data", s.name)]
                    + sorted((s for s in step.sheets if re.fullmatch(r"Fig\d+_Data", s.name)), key=lambda s: s.name))
@@ -808,7 +1054,7 @@ def write_step(out: Path, step: Step, *, audit_base: pd.DataFrame, python: str) 
         files = [step_dir / "Figures" / f"{figure.fid}.{ext}" for ext in ("svg", "pdf", "png")]
         ok = ok and all(f.is_file() and f.stat().st_size > 0 for f in files)
         status.append({"Item": f"figure {figure.fid}", "Status": "Completed" if ok else "Blocked",
-                       "Path": f"Figures/{figure.fid}.svg|pdf|png; Scripts/{figure.fid}.py",
+                       "Path": f"Figures/{figure.fid}.svg/.pdf/.png; Scripts/{figure.fid}.py",
                        "Check": "redrawn from the workbook by its standalone script" if ok else f"redraw failed: {log}"})
     # Round trip: what the figures read is what was written.
     for name in [s.name for s in step.sheets if s.name.startswith("Fig") and not _is_blocked(s.frame)]:
@@ -824,6 +1070,47 @@ def write_step(out: Path, step: Step, *, audit_base: pd.DataFrame, python: str) 
     _status_md(step_dir / "STATUS.md", step, status)
     _readme(step_dir / "README.md", step)
     return status
+
+
+def _write_provenance(scripts: Path, step: Step, provenance: dict[str, Any] | None) -> None:
+    """Copy the analysis code that produced this step's sources and record how it was run."""
+    provenance = provenance or {}
+    repo = Path(provenance.get("repo_root") or REPO_ROOT)
+    analysis = scripts / "analysis"
+    copied = []
+    for relative in step.code:
+        source = repo / relative
+        if source.is_file():
+            analysis.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, analysis / source.name)
+            copied.append(relative)
+    for name, session in provenance.get("r_sessions", {}).items():
+        analysis.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(session, analysis / f"R_session_info_{name}.txt")
+    lines = ["# How the statistics of this step were produced", "",
+             "The statistics were computed by the revision pipeline of the analysis repository and verified there "
+             "(refits against the sealed coefficients, manuscript reconciliation). This folder holds a copy of the "
+             "code for reading; run it from the repository.", "",
+             "```", "python scripts/run_reviewer_revision.py all --config <local config> --run-id <run-id>",
+             "python scripts/run_reviewer_revision.py teacher-package --run <outputs>/revision_runs/<run-id> "
+             "--models-config <local r1-models config>", "```", "",
+             f"- Revision run: `{provenance.get('run_id', 'unknown')}`",
+             f"- Repository commit at export: `{provenance.get('repo_commit') or 'unknown'}`"]
+    for stage, manifest in provenance.get("manifests", {}).items():
+        packages = ", ".join(f"{k} {v}" for k, v in (manifest.get("python_packages") or {}).items())
+        lines += [f"- Stage `{stage}`: commit `{manifest.get('git_commit')}`, created "
+                  f"{manifest.get('created_at_utc')}, status {manifest.get('status') or manifest.get('extra', {}).get('status')}",
+                  f"  - Python {str(manifest.get('python', '')).split(' ')[0]}; {packages}",
+                  f"  - Analysis lock sha256 `{manifest.get('analysis_environment_lock_sha256')}`"]
+    lines += ["- R: see `analysis/R_session_info_*.txt` (sessionInfo written by the R scripts)" if
+              provenance.get("r_sessions") else "- R: no R session record in this run",
+              "- Random seeds: participant bootstrap of Step01 uses seed 20261212 (5000 resamples); the mixed models "
+              "involve no random numbers.", "", "Code copied into `analysis/`: " + (", ".join(
+                  f"`{c}`" for c in copied) or "none"), "",
+              "Figures: each `FigXX.py` here reads only its `FigXX_Data` sheet of the workbook; run it from the "
+              "step folder (`python Scripts/FigXX.py`)."]
+    scripts.mkdir(parents=True, exist_ok=True)
+    (scripts / "RUN.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def _status_md(path: Path, step: Step, status: list[dict]) -> None:
@@ -939,30 +1226,68 @@ These are suggestions, not decisions. Each states the basis and the risk.
 """
 
 
+def _provenance(run_root: Path, repo_commit: str | None, repo_root: Path) -> dict[str, Any]:
+    manifests, sessions = {}, {}
+    for key, stage in STAGE_DIRS.items():
+        path = run_root / stage / "run_manifest.json"
+        if path.is_file():
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+            manifest.pop("config_path", None)          # machine-specific; not needed to reproduce
+            manifests[stage] = manifest
+        session = run_root / stage / "R_session_info.txt"
+        if session.is_file():
+            sessions[stage] = session
+    return {"run_id": run_root.name, "repo_commit": repo_commit, "repo_root": repo_root, "manifests": manifests,
+            "r_sessions": sessions}
+
+
+def _pending_files(src: Source) -> pd.DataFrame:
+    rows = [{"Item": name, "Status": "missing from this run",
+             "Needed for": "the sheet(s) listed as Blocked in the step STATUS"}
+            for name, info in sorted(src.used.items()) if not info.get("exists")]
+    rows += [{"Item": item, "Status": "author input", "Needed for": need} for item, need in (
+        ("Projection facts (aSee version, settings, initial orientation)", "Step02 Projection_Audit"),
+        ("Primary-reason hierarchy of the original QC", "Step03 PrimaryReason"),
+        ("Planned scene order of the experiment program", "Step03 Sequence_Order"),
+        ("Questionnaire form (S3 wording and direction)", "Step05"),
+        ("Confirmation of the reconstructed questionnaire exclusion list", "Step05 Questionnaire_Sample"))]
+    return pd.DataFrame(rows)
+
+
 def export(run_root: str | Path, outdir: str | Path, *, scenes: dict[str, Any] | None = None,
-           rules: str | Path | None = None, python: str | None = None, repo_commit: str | None = None) -> dict:
-    run_root, out = Path(run_root), Path(outdir)
+           rules: str | Path | None = None, python: str | None = None, repo_commit: str | None = None,
+           repo_root: str | Path | None = None) -> dict:
+    from .teacher_requirements import Context, evaluate
+
+    run_root, out = Path(run_root).resolve(), Path(outdir).resolve()
+    archive = out.with_name(out.name + ".zip")
     if not run_root.is_dir():
         raise StageBlockedError(f"Revision run {run_root} does not exist")
     if out.exists() and any(out.iterdir()):
         raise StageBlockedError(f"Output directory {out} is not empty; existing packages are protected")
+    if archive.exists():
+        raise StageBlockedError(f"{archive} exists; existing packages are protected")
     out.mkdir(parents=True, exist_ok=True)
     python = python or sys.executable
     src = Source(run_root)
     steps = [step01(src), step02(src, scenes), step03(src), step04(src), step05(src), beyond_stage1(src)]
     generated = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    provenance = _provenance(run_root, repo_commit, Path(repo_root or REPO_ROOT))
     audit = pd.DataFrame([{"SourceFile": name, "Exists": info.get("exists"), "SHA256": info.get("sha256"),
                            "Rows": info.get("rows"), "RunRoot": run_root.name, "GeneratedUTC": generated,
                            "RepositoryCommit": repo_commit} for name, info in sorted(src.used.items())])
-    overview = []
+    overview, statuses = [], {}
     for step in steps:
-        status = write_step(out, step, audit_base=audit, python=python)
+        status = write_step(out, step, audit_base=audit, python=python, provenance=provenance)
+        statuses[step.folder] = status
         blocked = [s["Item"] for s in status if s["Status"] != "Completed"]
         overview.append({"Step": step.folder, "Status": "Partial" if blocked else "Completed",
                          "Blocked": "; ".join(blocked)})
     inventory = input_inventory(src)
-    write_workbook(out / "Input_Inventory.xlsx", [Sheet("Inputs", inventory, "input_hashes.json")], audit)
-    if rules and Path(rules).is_file():
+    write_workbook(out / "Input_Inventory.xlsx", [Sheet("Inputs", inventory, "input_hashes.json"),
+                                                  Sheet("Pending_Files", _pending_files(src), "generated")], audit)
+    rules_copied = bool(rules and Path(rules).is_file())
+    if rules_copied:
         shutil.copy2(rules, out / "REVISION_RULES.md")
     else:
         (out / "REVISION_RULES.md").write_text(
@@ -970,17 +1295,52 @@ def export(run_root: str | Path, outdir: str | Path, *, scenes: dict[str, Any] |
             encoding="utf-8")
     (out / "Author_Writing_Notes.md").write_text(AUTHOR_NOTES, encoding="utf-8")
     warnings = _id_check(src)
+    reconciliation = src.csv("evidence", "R09_manuscript_reconciliation.csv")
+    context = Context(out=out, steps={s.folder: s for s in steps}, status=statuses, rules_copied=rules_copied,
+                      privacy_warnings=warnings, reconciliation=reconciliation)
+    compliance = evaluate(context)
+    counts = compliance["Status"].value_counts()
+    summary_frame = pd.DataFrame({"Status": counts.index, "Requirements": counts.to_numpy()})
+    write_workbook(out / "Command_Compliance.xlsx", [Sheet("Requirements", compliance, "teacher_requirements"),
+                                                     Sheet("Summary", summary_frame, "generated")], audit)
+    folders = {"01": "Step01_Absolute_TFD", "02": "Step02_AOI_Audit", "03": "Step03_EyeTracking_QC",
+               "04": "Step04_First_Round", "05": "Step05_Subjective_Gaze_Matching"}
+    for command, folder in folders.items():
+        rows = compliance.loc[compliance["Command"].eq(command)]
+        lines = ["", f"## Supervisor Command {command}: requirement by requirement", "",
+                 "| ID | Requirement | Status | Evidence or reason |", "|---|---|---|---|"]
+        lines += [f"| {r['ID']} | {r['Requirement']} | {r['Status']} | {str(r['Evidence or reason']).replace('|', '/')} |"
+                  for _, r in rows.iterrows()]
+        with (out / folder / "STATUS.md").open("a", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
     lines = ["# BAE_Revision - acceptance checklist", "", f"Revision run: `{run_root.name}`; generated {generated}; "
-             f"repository commit {repo_commit or 'unknown'}.", "", "| Step | Status | Blocked items |", "|---|---|---|"]
+             f"repository commit {repo_commit or 'unknown'}.", "", "## Supervisor requirements", "",
+             "Every requirement of Commands 00-05 is listed in `Command_Compliance.xlsx` with its status, the "
+             "evidence or the reason, and the risk. Status counts: "
+             + ", ".join(f"{k} {v}" for k, v in counts.items()) + ".", "",
+             "Requirements not completed:", "", "| ID | Requirement | Status | Reason |", "|---|---|---|---|"]
+    open_items = compliance.loc[compliance["Status"].ne("Completed")]
+    lines += [f"| {r['ID']} | {r['Requirement']} | {r['Status']} | {str(r['Evidence or reason']).replace('|', '/')} |"
+              for _, r in open_items.iterrows()] or ["| - | none | - | - |"]
+    lines += ["", "## Steps", "", "| Step | Status | Blocked items |", "|---|---|---|"]
     lines += [f"| {o['Step']} | {o['Status']} | {o['Blocked'] or '-'} |" for o in overview]
     lines += ["", "Checks performed: every figure redrawn from its workbook by its standalone script; workbook "
-              "round trip of every FigXX_Data sheet; sheet names <= 31 characters, header frozen, filters on.", ""]
+              "round trip of every FigXX_Data sheet; every workbook and report reopened; sheet names <= 31 "
+              "characters, header frozen, filters on, no merged cells; the ZIP is read back after writing.", ""]
     if warnings:
         lines += ["## Privacy warnings", ""] + [f"- {w}" for w in warnings] + [""]
-    lines += ["Not included by design (see Author_Writing_Notes and the triage): bootstrap and paired descriptive "
-              "differences duplicating the model contrasts, equipment zero counts, AOI vertex tables, a new "
-              "first-round ordered-beta fit, the gaze-centred visibility proxy, round-interaction and zero-window "
-              "logit models, and the seconds LMM.", ""]
+    lines += ["## Beyond Stage 1", "", "`Beyond_Stage1/` holds model-based results that answer reviewer points "
+              "directly (not requested by the Stage 1 commands); include them only if the supervisor agrees.", "",
+              "Not exported (outside the commands, judged not to advance the revision): round-interaction and "
+              "zero-window logit models (R10e, R03c), the seconds LMM (R01e) and the gaze-centred visibility "
+              "proxy (R14), which makes 'in view' follow 'looked at'.", ""]
     (out / "ACCEPTANCE_CHECKLIST.md").write_text("\n".join(lines), encoding="utf-8")
+    import zipfile
+
+    shutil.make_archive(str(out), "zip", root_dir=out.parent, base_dir=out.name)
+    with zipfile.ZipFile(archive) as handle:
+        if handle.testzip() is not None or f"{out.name}/ACCEPTANCE_CHECKLIST.md" not in handle.namelist():
+            raise StageBlockedError(f"{archive} failed its integrity check")
     return {"status": "complete" if all(o["Status"] == "Completed" for o in overview) else "partial",
-            "outdir": str(out), "steps": overview, "privacy_warnings": warnings}
+            "outdir": str(out), "archive": str(archive), "steps": overview, "privacy_warnings": warnings,
+            "requirements": counts.to_dict()}

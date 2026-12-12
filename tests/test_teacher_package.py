@@ -104,6 +104,34 @@ def test_package_is_built_from_run_outputs_and_names_what_is_missing(run_root, t
         assert (out / name).is_file()
     inventory = pd.read_excel(out / "Input_Inventory.xlsx", sheet_name="Inputs")
     assert not inventory["RelativePath"].dropna().astype(str).str.startswith("/").any()
+    assert "Pending_Files" in openpyxl.load_workbook(out / "Input_Inventory.xlsx").sheetnames
+
+    # Command 01: valid tracking duration where the sealed QC supports it; Fig03 then shows it.
+    assert trials["ValidTrackingDuration_s"].notna().all()
+    fig3 = pd.read_excel(step1 / "01_Absolute_TFD.xlsx", sheet_name="Fig03_Data")
+    assert "ValidTrackingDuration_s" in set(fig3["Measure"])
+    assert (step1 / "Scripts" / "RUN.md").is_file()
+    assert (step1 / "Scripts" / "analysis" / "r1_evidence.py").is_file()
+
+    # Every requirement of Commands 00-05 has a status computed from the package.
+    compliance = pd.read_excel(out / "Command_Compliance.xlsx", sheet_name="Requirements")
+    assert set(compliance["Command"].astype(str).str.zfill(2)) == {"00", "01", "02", "03", "04", "05"}
+    assert compliance["ID"].is_unique and compliance["Status"].isin(
+        ["Completed", "Partial", "Deviated", "Not done", "Needs author input", "Blocked", "Not required"]).all()
+    assert compliance.loc[compliance["Status"].ne("Completed"), "Evidence or reason"].astype(str).str.len().gt(0).all()
+    status = compliance.set_index("ID")["Status"]
+    assert status["C01-3e"] == "Completed"                                   # derived duration present
+    assert status["C04-F1"] in {"Blocked", "Not done"}                       # no ordered-beta layer here
+    assert status["C00-A1"] == "Completed"                                   # rules copied
+    assert sum(summary["requirements"].values()) == len(compliance)
+    assert "C04-F1" in (out / "ACCEPTANCE_CHECKLIST.md").read_text(encoding="utf-8")
+    assert "C01-3e" in (step1 / "STATUS.md").read_text(encoding="utf-8")
+
+    import zipfile
+    with zipfile.ZipFile(summary["archive"]) as handle:
+        names = handle.namelist()
+    assert "BAE_Revision/Command_Compliance.xlsx" in names
+    assert "BAE_Revision/Step01_Absolute_TFD/01_Absolute_TFD.xlsx" in names
 
 
 def test_existing_package_is_not_overwritten(run_root, tmp_path):

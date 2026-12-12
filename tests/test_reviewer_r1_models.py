@@ -200,6 +200,20 @@ def test_python_tables(tmp_path):
     combined = overlap.loc[overlap["Samples"].eq("eye_primary + questionnaire")].iloc[0]
     assert combined["MatchedTrials"] == len(s3)
     assert combined["ParticipantsWithMatchedTrials"] == s3["Participant"].nunique()
+    # Supervisor Commands 02/04/05: pixel audit, vertex table, first-round data, full matched table.
+    pixels = pd.read_csv(out / "R11c_AOI_pixel_and_overlap_audit.csv", encoding="utf-8-sig")
+    window = pixels.loc[pixels["AOICategory"].eq("Window")]
+    assert (window["WithinCategoryOverlapPixels"] == 0).all() and (window["Polygons"] == 2).all()
+    assert (window["UnionPixels_polygons"] == window["MaskPixels_used"]).all()
+    assert pixels.loc[pixels["AOICategory"].eq("Equipment") & pixels["AOIImageID"].str.startswith("C0"),
+                      "Status"].eq("structurally absent").all()
+    vertices = pd.read_csv(out / "R11d_AOI_polygon_vertices.csv", encoding="utf-8-sig")
+    assert not vertices["OutOfBounds"].any() and vertices.groupby(
+        ["AOIImageID", "AOICategory", "PolygonID"])["VertexOrder"].min().eq(1).all()
+    first = pd.read_csv(out / "R10_input_first_round_trials.csv", encoding="utf-8-sig")
+    assert set(first["Block"]) == {1}
+    full = pd.read_csv(out / "R08m_matched_trials_all_fields.csv", encoding="utf-8-sig")
+    assert len(full) >= len(s3) and {"S1", "S5", "LogWindowEnrichment", "Table_s", "ValidTrackingRatio"} <= set(full)
 
 
 def test_experience_group_conflict_between_modalities_blocks(tmp_path):
@@ -289,6 +303,30 @@ def test_r_models_require_reproduced_refits(tmp_path, contract_r):
     assert seconds["p_holm_18"].between(0, 1).all()
     assert len(pd.read_csv(out / "R10e_eye_round_interactions_CR2.csv")) == 9
     assert len(pd.read_csv(out / "R08e_S3_ordinal_sensitivity.csv")) == 2
+    effects = pd.read_csv(out / "R10h_table2_effects_full_vs_first_round.csv")
+    lmm = effects.loc[effects["Layer"].eq("LMM") & effects["Status"].eq("estimated")]
+    assert lmm["FitStatus"].eq("fit").all()
+    full_cr2 = lmm.loc[lmm["Sample"].eq("full")]
+    assert full_cr2["SealedAdjustedP"].notna().all()          # sealed p.value.BH carried over, not recomputed
+    assert full_cr2["SealedAdjustedPSource"].str.contains("p.value.BH").all()
+    # Supplementary first-round ordered-beta: withheld without a sealed Family A table to verify it ...
+    beta_first = effects.loc[effects["Layer"].eq("ordered-beta") & effects["Sample"].eq("first_round")]
+    assert len(beta_first) == 6 and beta_first["Status"].str.startswith("withheld").all()
+    refit = pd.read_csv(out / "R10i_ordered_beta_full_vs_first_round.csv")
+    assert set(refit["model"]) == {"eye_full", "eye_first_round"}
+    # ... used once the full-sample fit reproduces the sealed table, withheld again if it does not.
+    sealed = refit.loc[refit["model"].eq("eye_full")].assign(model="teacher_eye_ordered_beta_mixed")
+    used, status = stage.ordered_beta_refit(out, sealed, 1e-6)
+    assert used is not None and status.startswith("estimated (supplementary")
+    rows = stage.table2_effects(pd.read_csv(out / "R10b_first_round_vs_full_fixed_effects.csv"),
+                                pd.read_csv(out / "R10g_first_round_vs_full_CR2.csv"),
+                                pd.read_csv(out / "R10c_first_round_vs_full_diagnostics.csv"), sealed,
+                                beta_refit=used, beta_status=status)
+    first_beta = rows.loc[rows["Layer"].eq("ordered-beta") & rows["Sample"].eq("first_round")]
+    assert first_beta["Status"].str.startswith("estimated (supplementary").all()
+    assert first_beta[["Estimate", "CI_low", "CI_high"]].notna().all().all()
+    shifted = sealed.assign(estimate=sealed["estimate"] + 0.5)
+    assert stage.ordered_beta_refit(out, shifted, 1e-6)[0] is None
 
 
 def test_unknown_projection_is_reported_not_crashed(tmp_path):

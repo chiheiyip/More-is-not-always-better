@@ -282,6 +282,41 @@ if (task == "within_s3") {
   eye <- input[as.logical(input$IncludedPrimary) %in% TRUE, , drop = FALSE]
   run_set(eye, c("TableShare", "WindowShare", "RawCompetition", "LogTableEnrichment",
                  "LogWindowEnrichment", "AdjustedCompetition"), "eye", FALSE)
+  # Supplementary refit of the primary ordered-beta model (same formula as the sealed
+  # Family A model, Block dropped where it is constant). The full-sample fit is checked
+  # against the sealed table in Python before the first-round fit is used; neither is
+  # an original result.
+  beta_rows <- list(); beta_diag <- list()
+  for (outcome in c("TableShare", "WindowShare")) {
+    for (sample in c("full", "first_round")) {
+      subset <- if (sample == "full") eye else eye[eye$Block == 1, , drop = FALSE]
+      subset <- subset[is.finite(subset[[outcome]]), , drop = FALSE]
+      rhs <- if (sample == "full") registered_rhs else sub(" \\+ Block", "", registered_rhs)
+      model_name <- paste0("eye_", sample)
+      form <- stats::as.formula(paste0(outcome, " ~ ", rhs, " + (1|Participant)"))
+      model <- tryCatch(glmmTMB::glmmTMB(form, data = subset, family = glmmTMB::ordbeta(link = "logit")),
+                        error = function(e) e)
+      if (inherits(model, "error")) {
+        beta_diag[[length(beta_diag) + 1]] <- data.frame(outcome = outcome, model = model_name, status = "fit_failed",
+          diagnostic = conditionMessage(model), stringsAsFactors = FALSE)
+        next
+      }
+      pd_hess <- isTRUE(model$sdr$pdHess)
+      converged <- identical(as.integer(model$fit$convergence), 0L)
+      beta_diag[[length(beta_diag) + 1]] <- data.frame(outcome = outcome, model = model_name,
+        status = if (pd_hess && converged) "fit" else "fit_with_warnings", n = stats::nobs(model),
+        participants = nlevels(droplevels(subset$Participant)), singular = !pd_hess,
+        convergence = if (converged) "" else paste("optimizer code", model$fit$convergence, model$fit$message),
+        formula = paste(deparse(form), collapse = ""), stringsAsFactors = FALSE)
+      tidy <- broom.mixed::tidy(model, effects = "fixed", conf.int = TRUE)
+      # All components are kept so the full-sample rows pair one-to-one with the sealed table.
+      tidy$outcome <- outcome; tidy$model <- model_name; tidy$status <- "fit"
+      tidy$source <- "supplementary refit of the primary ordered-beta model (revision)"
+      beta_rows[[length(beta_rows) + 1]] <- tidy
+    }
+  }
+  write_csv_utf8(bind_rows_fill(beta_rows), file.path(outdir, "R10i_ordered_beta_full_vs_first_round.csv"))
+  write_csv_utf8(bind_rows_fill(beta_diag), file.path(outdir, "R10j_ordered_beta_diagnostics.csv"))
   if (nzchar(second_input)) {
     questionnaire <- standardise(read_teacher_csv(second_input))
     run_set(questionnaire, intersect(c("S1", "S2", "S3", "S4", "S5"), names(questionnaire)), "questionnaire", reml)
@@ -313,8 +348,17 @@ if (task == "within_s3") {
       tidy <- tidy_mixed(model, outcome, model_name); tidy$area_basis <- basis
       fixed[[length(fixed) + 1]] <- tidy
       # Same post hoc as the sealed 11_WWR_posthoc_Holm.csv (emmeans defaults, Holm over three pairs).
-      pair <- as.data.frame(summary(emmeans::contrast(emmeans::emmeans(model, ~ WWR), "pairwise", adjust = "holm"),
-                                    infer = c(TRUE, TRUE)))
+      grid <- emmeans::emmeans(model, ~ WWR)
+      pair <- as.data.frame(summary(emmeans::contrast(grid, "pairwise", adjust = "holm"), infer = c(TRUE, TRUE)))
+      # Unadjusted p and interval alongside: with adjust = "holm" emmeans adjusts the p values by Holm
+      # but the intervals by Bonferroni, so both are labelled.
+      raw <- as.data.frame(summary(emmeans::contrast(grid, "pairwise", adjust = "none"), infer = c(TRUE, TRUE)))
+      bounds <- intersect(c("lower.CL", "upper.CL", "asymp.LCL", "asymp.UCL"), names(raw))
+      pair$p.value.unadjusted <- raw$p.value
+      pair$CI_low.unadjusted <- raw[[bounds[1]]]
+      pair$CI_high.unadjusted <- raw[[bounds[2]]]
+      pair$p.adjust.method <- "holm (3 pairs)"
+      pair$CI.adjust.method <- "bonferroni (emmeans with adjust = holm)"
       pair$outcome <- outcome; pair$area_basis <- basis
       post[[length(post) + 1]] <- pair
       cr2 <- cr2_safe(model, outcome, model_name); cr2$area_basis <- basis

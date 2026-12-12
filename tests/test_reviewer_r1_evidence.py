@@ -55,7 +55,8 @@ def _sources(root: Path, participants: int = 18, seed: int = 5) -> Path:
         scene_total = sum(v for k, v in tfd.items() if k != "OffStimulus" and not np.isnan(v))
         for category, value in tfd.items():
             aoi_rows.append({"Participant": row.Participant, "GlobalTrialOrder": row.GlobalTrialOrder,
-                             "AOICategory": category, "TFD": value})
+                             "AOICategory": category, "TFD": value,
+                             "Visited": np.nan if np.isnan(value) else float(value > 0)})
         included = ratio >= 0.6
         table_share, window_share = tfd["Table"] / scene_total, tfd["Window"] / scene_total
         area_window = {"WWR15": 0.02, "WWR45": 0.06, "WWR75": 0.1}[row.WWR]
@@ -66,8 +67,11 @@ def _sources(root: Path, participants: int = 18, seed: int = 5) -> Path:
                        "RawCompetition": table_share - window_share, "LogTableEnrichment": log_table,
                        "LogWindowEnrichment": log_window, "AdjustedCompetition": log_table - log_window,
                        "EligibleNonTracking": True})
+        total = 7201  # 60 s at 120 Hz: a regular sampling interval
         qc.append({"Participant": row.Participant, "GlobalTrialOrder": row.GlobalTrialOrder,
-                   "RecordingDuration": duration, "ValidTrackingRatio": ratio})
+                   "RecordingDuration": duration, "ValidTrackingRatio": ratio, "TotalSamples": total,
+                   "ValidSamples": round(ratio * total), "SoftwareTrackingRatio": min(1.0, ratio + 0.02),
+                   "TrackingPass_0.50": ratio >= 0.5, "TrackingPass_0.70": ratio >= 0.7})
         if not included:
             exclusions.append({"Participant": row.Participant, "GlobalTrialOrder": row.GlobalTrialOrder,
                                "Reason": "ValidTrackingRatio_below_60_percent"})
@@ -135,7 +139,45 @@ def test_python_evidence_tables(tmp_path):
     total_qa = pd.read_csv(out / "R04_total_power_derivation_QA.csv", encoding="utf-8-sig")
     assert total_qa["status"].eq("consistent").all()
     sequences = pd.read_csv(out / "R07_sequence_group_counts.csv", encoding="utf-8-sig")
-    assert set(sequences["Modality"]) == {"eye_primary", "eeg_common_qc"}
+    assert set(sequences["Modality"]) == {"registered_all", "eye_primary", "eeg_common_qc"}
+    # Supervisor Command 01: full trial table, descriptives with participant bootstrap, differences.
+    full = pd.read_csv(out / "R01f_trial_table_primary.csv", encoding="utf-8-sig")
+    assert len(full) == summary["eye_trials"]
+    # Regular sampling in the fixture: duration = valid samples x interval = ratio x span (to one sample).
+    expected = full["ValidTrackingRatio"] * full["RecordingDuration_s"]
+    assert np.allclose(full["ValidTrackingDuration_s"], expected, atol=2 * 60 / 7200)
+    assert full["ValidTrackingDuration_status"].str.startswith("approximation").all()
+    assert {"Table_Visited", "Window_Visited", "Table_per_ValidTracking"} <= set(full.columns)
+    assert full.loc[full["Complexity"].eq("C0"), "Equipment_Visited"].isna().all()
+    qc_frame = pd.read_excel(tmp_path / "teacher" / "02_eye_stage2" / "02_trial_quality_control.xlsx")
+    irregular = qc_frame.assign(RecordingDuration=qc_frame["RecordingDuration"] * np.linspace(0.5, 1.5, len(qc_frame)))
+    assert stage.valid_tracking_duration(irregular)["ValidTrackingDuration_s"].isna().all()
+    described = pd.read_csv(out / "R01h_seconds_descriptives_bootstrap.csv", encoding="utf-8-sig")
+    table = described.loc[described["Measure"].eq("Table_s")]
+    assert (table["BootIterations"] == 5000).all() and (table["BootValid"] == 5000).all()
+    assert (table["BootCI95Low"] < table["Mean"]).all() and (table["Mean"] < table["BootCI95High"]).all()
+    assert described.loc[described["Measure"].eq("Equipment_s") & described["Complexity"].eq("C0"),
+                         "NParticipants"].eq(0).all()
+    seconds_means = seconds.set_index(["WWR", "Complexity", "Measure"])["Mean"]
+    for row in table.itertuples():               # same convention as R01a
+        assert abs(row.Mean - seconds_means[(row.WWR, row.Complexity, "Table_s")]) < 1e-12
+    differences = pd.read_csv(out / "R01i_WWR_differences_condition_and_paired.csv", encoding="utf-8-sig")
+    paired = pd.read_csv(out / "R01j_paired_differences_participant_level.csv", encoding="utf-8-sig")
+    row = differences.loc[differences["Measure"].eq("Window_s") & differences["Complexity"].eq("C0")
+                          & differences["Contrast"].eq("WWR75 - WWR15")
+                          & differences["Type"].str.startswith("paired")].iloc[0]
+    pairs = paired.loc[paired["Measure"].eq("Window_s") & paired["Complexity"].eq("C0")
+                       & paired["Contrast"].eq("WWR75 - WWR15"), "Difference"]
+    assert row["NPairs"] == len(pairs) and abs(row["Estimate"] - pairs.mean()) < 1e-12
+    margins = pd.read_csv(out / "R06r_retention_margins.csv", encoding="utf-8-sig")
+    assert margins["CountsConsistent"].all()
+    overall = margins.loc[margins["Margin"].eq("overall") & margins["Denominator"].eq("all_registered")].iloc[0]
+    assert overall["RegisteredTrials"] == 18 * 12
+    status = pd.read_csv(out / "R06d_eye_trial_status.csv", encoding="utf-8-sig")
+    assert set(status["ExclusionLevel"]) <= {"retained", "single trial excluded",
+                                             "participant without any retained trial"}
+    audit = pd.read_csv(out / "R01k_fixation_deduplication_audit.csv", encoding="utf-8-sig")
+    assert "De-duplication rule" in set(audit["Check"])
     theta = pd.read_csv(out / "R05b_occipital_theta_relative_absolute_total.csv", encoding="utf-8-sig")
     assert len(theta) == 8 and theta["analysis_status"].eq("post hoc factor-level analysis").all()
     reconciliation = pd.read_csv(out / "R09_manuscript_reconciliation.csv", encoding="utf-8-sig")

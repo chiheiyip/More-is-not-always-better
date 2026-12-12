@@ -191,7 +191,7 @@ fig.tight_layout()
 save(fig)
 ''',
     "forest": '''
-rows = DATA.loc[DATA["Status"].eq("estimated")].copy()
+rows = DATA.loc[DATA["Status"].astype(str).str.startswith("estimated")].copy()
 outcomes = rows.drop_duplicates("Outcome")["Outcome"].tolist()
 if not outcomes:
     fig, ax = plt.subplots(figsize=(4, 1))
@@ -207,13 +207,17 @@ for ax, outcome in zip(axes[0], outcomes):
     for offset, sample, color in ((-0.12, "full", "#4C72B0"), (0.12, "first_round", "#DD8452")):
         part = sub.loc[sub["Sample"].eq(sample)].set_index("Effect").reindex(effects)
         y = np.arange(len(effects)) + offset
+        supplementary = part["Status"].astype(str).str.contains("supplementary").any()
+        label = {"full": "full sample", "first_round": "round 1"}[sample] + (" (supplementary refit)" if supplementary else "")
         ax.errorbar(part["Estimate"], y, xerr=[part["Estimate"] - part["CI_low"], part["CI_high"] - part["Estimate"]],
-                    fmt="o", ms=3, capsize=2, lw=0.8, color=color, label=sample)
+                    fmt="o", ms=3, capsize=2, lw=0.8, color=color, label=label)
     ax.axvline(0, color="#999999", lw=0.6)
     ax.set_yticks(range(len(effects)), effects)
+    ax.set_ylim(-0.6, len(effects) - 0.4)
     ax.set_title(f"{outcome}\\n({sub['Scale'].iloc[0]})", fontsize=7)
-axes[0][0].legend(frameon=False, fontsize=6)
-fig.tight_layout()
+handles, labels = axes[0][0].get_legend_handles_labels()
+fig.legend(handles, labels, frameon=False, fontsize=6, loc="lower center", ncol=2)
+fig.tight_layout(rect=(0, 0.1, 1, 1))
 save(fig)
 ''',
     "s3_distribution": '''

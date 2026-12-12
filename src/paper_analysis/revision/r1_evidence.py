@@ -1,7 +1,9 @@
 """Reviewer 1 evidence from sealed eye and EEG outputs (revision batch 1).
 
 R01  fixation time in seconds by AOI and condition (Table, Window, Equipment,
-     Background, off-scene fixations, non-fixation time)
+     Background, off-scene fixations, non-fixation time); full trial table,
+     participant x condition means, descriptives with a participant bootstrap,
+     WWR differences (condition-mean and paired), fixation de-duplication audit
 R02  Table/Window Share WWR contrasts with 95% CIs (ordered beta and companion
      LMM, marginal and within C0/C1), after verifying the refit reproduces the
      sealed primary coefficients
@@ -10,7 +12,8 @@ R04  1-45 Hz total power derived as absolute / relative band power (three bands
      must agree), per ROI and onset trim
 R05  occipital theta: relative, log10 absolute and log10 total power C1-C0
      equal-weight CR2 contrasts across the four onset trims (post hoc family)
-R06  eye-tracking retention and exclusion reasons by condition x round
+R06  eye-tracking retention and exclusion reasons by condition x round; margins
+     with registered and eye-sample denominators
 R07  participants per presentation sequence for each modality's sample
 R09  reconciliation with the manuscript's printed numbers
 
@@ -79,6 +82,19 @@ def _eye_files(config: dict[str, Any]) -> dict[str, Path]:
         "model_input": root / "eye_stage2_model_input.csv",
         "family_a": root / "09_familyA_primary_models.csv",
     }
+
+
+# Optional sealed eye outputs: read when present, reported as unavailable otherwise.
+OPTIONAL_EYE_FILES = {"events": "01_fixation_event_level_data.xlsx", "conflicts": "fixation_conflicts.xlsx"}
+BOOTSTRAP_ITERATIONS = 5000
+BOOTSTRAP_SEED = 20261212
+WWR_STEPS = (("WWR15", "WWR45"), ("WWR45", "WWR75"), ("WWR15", "WWR75"))
+TFD_MEASURES = ["Table_s", "Window_s", "Equipment_s", "Background_s", "SceneRemainder_s", "ValidSceneFixation_s",
+                "OffStimulus_s", "NonFixation_s", "RecordingDuration_s", "ValidTrackingRatio",
+                "ValidTrackingDuration_s", "Table_per_ValidTracking", "Window_per_ValidTracking",
+                "ValidSceneFixation_per_ValidTracking"]
+CORE_OUTCOMES = ["TableShare", "WindowShare", "RawCompetition", "LogTableEnrichment", "LogWindowEnrichment",
+                 "AdjustedCompetition"]
 
 
 def _eeg_files(config: dict[str, Any]) -> dict[str, Path]:
@@ -410,17 +426,318 @@ def tracking_quality(status: pd.DataFrame, seconds: pd.DataFrame) -> pd.DataFram
 
 
 def sequence_counts(eye_primary: pd.DataFrame, eeg_common: pd.DataFrame,
-                    questionnaire: pd.DataFrame | None) -> pd.DataFrame:
+                    questionnaire: pd.DataFrame | None, registered: pd.DataFrame) -> pd.DataFrame:
     rows = []
-    sources = [("eye_primary", eye_primary), ("eeg_common_qc", eeg_common)]
+    sources = [("registered_all", registered), ("eye_primary", eye_primary), ("eeg_common_qc", eeg_common)]
     if questionnaire is not None:
         sources.append(("questionnaire_manuscript", questionnaire))
     for modality, frame in sources:
         people = frame.drop_duplicates("Participant")
+        if "OrderGroup" not in people:
+            rows.append({"Modality": modality, "OrderGroup": "not recorded", "Participants": int(len(people))})
+            continue
         for level, count in people["OrderGroup"].astype(str).value_counts().sort_index().items():
             rows.append({"Modality": modality, "OrderGroup": level, "Participants": int(count)})
         rows.append({"Modality": modality, "OrderGroup": "total", "Participants": int(len(people))})
     return pd.DataFrame(rows)
+
+
+INTERVAL_CV_LIMIT = 0.05
+
+
+def valid_tracking_duration(qc: pd.DataFrame) -> pd.DataFrame:
+    """Valid tracking time in seconds, only where the sealed QC supports it.
+
+    The sealed QC has the sample counts and the recording span (last minus first
+    timestamp, seconds) but not the per-sample timestamps. Valid time is therefore
+    ValidSamples x the trial's mean sample interval, RecordingDuration / (TotalSamples - 1).
+    That is exact only for regular sampling, so it is used only when the mean interval
+    varies by at most 5% (coefficient of variation) across trials; otherwise it stays
+    empty with the reason.
+    """
+    keys = ["Participant", "GlobalTrialOrder"]
+    needed = {"TotalSamples", "ValidSamples", "RecordingDuration"}
+    out = qc[keys].drop_duplicates(keys).copy()
+    if not needed <= set(qc):
+        out["ValidTrackingDuration_s"] = np.nan
+        out["ValidTrackingDuration_status"] = ("not available: sealed QC lacks "
+                                               + ", ".join(sorted(needed - set(qc))))
+        return out
+    frame = qc.drop_duplicates(keys)
+    total = pd.to_numeric(frame["TotalSamples"], errors="coerce")
+    valid = pd.to_numeric(frame["ValidSamples"], errors="coerce")
+    span = pd.to_numeric(frame["RecordingDuration"], errors="coerce")
+    interval = (span / (total - 1)).where(total.gt(1) & span.gt(0))
+    cv = float(interval.std(ddof=1) / interval.mean()) if interval.notna().sum() > 1 else np.nan
+    out["SampleInterval_s"] = interval.to_numpy()
+    if np.isfinite(cv) and cv <= INTERVAL_CV_LIMIT:
+        out["ValidTrackingDuration_s"] = (valid * interval).to_numpy()
+        out["ValidTrackingDuration_status"] = np.where(
+            out["ValidTrackingDuration_s"].notna(),
+            f"approximation: ValidSamples x mean sample interval (regular sampling; interval CV {cv:.3f})",
+            "not available: sample counts or recording span missing")
+    else:
+        out["ValidTrackingDuration_s"] = np.nan
+        out["ValidTrackingDuration_status"] = (f"not reconstructed: sample interval irregular across trials "
+                                               f"(CV {cv:.3f} > {INTERVAL_CV_LIMIT})" if np.isfinite(cv)
+                                               else "not reconstructed: sample interval not estimable")
+    return out
+
+
+def trial_table(seconds: pd.DataFrame, status: pd.DataFrame, qc: pd.DataFrame, trial_level: pd.DataFrame,
+                trial_aoi: pd.DataFrame) -> pd.DataFrame:
+    """R01f: one row per primary trial with design, QC, seconds, shares and visit flags.
+
+    Every value is copied from a sealed table; nothing is re-estimated, except valid
+    tracking duration, derived as documented in ``valid_tracking_duration``.
+    """
+    keys = ["Participant", "GlobalTrialOrder"]
+    design = [c for c in ("PositionWithinBlock", "OrderGroup", "EyeStatus") if c in status]
+    frame = seconds.merge(status[keys + design], on=keys, how="left", validate="one_to_one")
+    qc_columns = [c for c in qc.columns if c in ("ValidTrackingRatio", "SoftwareTrackingRatio", "TotalSamples",
+                                                  "ValidSamples", "ConservationPass")
+                  or str(c).startswith("TrackingPass")]
+    frame = frame.merge(qc[keys + qc_columns].drop_duplicates(keys), on=keys, how="left", validate="one_to_one")
+    level = [c for c in ("AOIImageID", "ExperienceGroup", "Gender", *CORE_OUTCOMES) if c in trial_level]
+    frame = frame.merge(trial_level[keys + level].drop_duplicates(keys), on=keys, how="left", validate="one_to_one")
+    if "Visited" in trial_aoi:
+        visits = trial_aoi.loc[trial_aoi["AOICategory"].isin(["Table", "Window", "Equipment"])].pivot_table(
+            index=keys, columns="AOICategory", values="Visited", aggfunc="first")
+        visits.columns = [f"{c}_Visited" for c in visits.columns]
+        frame = frame.merge(visits.reset_index(), on=keys, how="left", validate="one_to_one")
+        if "Equipment_Visited" in frame:
+            frame.loc[frame["Complexity"].eq("C0"), "Equipment_Visited"] = np.nan
+    frame = frame.merge(valid_tracking_duration(qc), on=keys, how="left", validate="one_to_one")
+    # AOI time per second of valid tracking (Command 01, section 3), only where the duration exists.
+    for measure, name in (("Table_s", "Table"), ("Window_s", "Window"), ("ValidSceneFixation_s", "ValidSceneFixation")):
+        if measure in frame:
+            frame[f"{name}_per_ValidTracking"] = frame[measure] / frame["ValidTrackingDuration_s"].where(
+                frame["ValidTrackingDuration_s"].gt(0))
+    frame["DataSource"] = ("05_trial_AOI_level_data (seconds); 02_trial_quality_control (QC); "
+                           "06_trial_level_eye_tracking_data (shares, outcomes)")
+    return frame
+
+
+def participant_condition(trials: pd.DataFrame, measures: list[str]) -> pd.DataFrame:
+    """R01g: participant x condition means (the unit of every condition statistic)."""
+    present = [m for m in measures if m in trials]
+    grouped = trials.groupby(["Participant", "WWR", "Complexity"])
+    out = grouped[present].mean().reset_index()
+    counts = grouped.size().rename("Trials").reset_index()
+    return out.merge(counts, on=["Participant", "WWR", "Complexity"], validate="one_to_one")
+
+
+def _bootstrap_weights(participants: int, iterations: int = BOOTSTRAP_ITERATIONS,
+                       seed: int = BOOTSTRAP_SEED) -> np.ndarray:
+    """Multiplicity of each participant in each resample; all records of a participant move together."""
+    rng = np.random.default_rng(seed)
+    return rng.multinomial(participants, np.full(participants, 1.0 / participants), size=iterations)
+
+
+def _weighted_means(weights: np.ndarray, values: np.ndarray) -> np.ndarray:
+    present = np.isfinite(values)
+    numerator = weights @ np.where(present, values, 0.0)
+    denominator = weights @ present.astype(float)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(denominator > 0, numerator / denominator, np.nan)
+
+
+def _percentile_ci(draws: np.ndarray) -> tuple[float, float, int]:
+    finite = draws[np.isfinite(draws)]
+    if not len(finite):
+        return np.nan, np.nan, 0
+    low, high = np.percentile(finite, [2.5, 97.5])
+    return float(low), float(high), int(len(finite))
+
+
+def _t_summary(values: pd.Series) -> dict[str, float]:
+    values = pd.to_numeric(values, errors="coerce").dropna()
+    n = len(values)
+    mean = values.mean() if n else np.nan
+    sd = values.std(ddof=1) if n > 1 else np.nan
+    se = sd / np.sqrt(n) if n > 1 else np.nan
+    margin = se * _t975(n - 1) if n > 1 else np.nan
+    return {"N": n, "Mean": mean, "SD": sd, "SE": se, "CI95Low": mean - margin, "CI95High": mean + margin,
+            "Median": values.median() if n else np.nan, "Q1": values.quantile(0.25) if n else np.nan,
+            "Q3": values.quantile(0.75) if n else np.nan}
+
+
+def seconds_descriptives(trials: pd.DataFrame, measures: list[str], *, iterations: int = BOOTSTRAP_ITERATIONS,
+                         seed: int = BOOTSTRAP_SEED) -> dict[str, pd.DataFrame]:
+    """R01h-R01j: condition descriptives and WWR differences, participants as the sampling unit.
+
+    Condition values are means of participant x condition means (the Fig. 7 convention).
+    The bootstrap resamples participants with all their records; one set of resamples is
+    shared by every statistic so that differences are computed within the same resample.
+    Differences are descriptive and are not adjusted model contrasts.
+    """
+    per = participant_condition(trials, measures)
+    present = [m for m in measures if m in per]
+    people = sorted(per["Participant"].unique())
+    conditions = [(c, w) for c in ("C0", "C1") for w in ("WWR15", "WWR45", "WWR75")]
+    weights = _bootstrap_weights(len(people), iterations, seed)
+    trial_counts = trials.groupby(["WWR", "Complexity"]).size()
+    method = f"percentile; participant cluster bootstrap, {iterations} resamples, seed {seed}"
+    rows, differences, paired = [], [], []
+    for measure in present:
+        wide = per.pivot_table(index="Participant", columns=["Complexity", "WWR"], values=measure,
+                               aggfunc="first").reindex(index=people)
+        matrix = {cw: wide[cw].to_numpy(float) if cw in wide.columns else np.full(len(people), np.nan)
+                  for cw in conditions}
+        draws = {cw: _weighted_means(weights, matrix[cw]) for cw in conditions}
+        for complexity, wwr in conditions:
+            values = pd.Series(matrix[(complexity, wwr)])
+            low, high, valid = _percentile_ci(draws[(complexity, wwr)])
+            stats = _t_summary(values)
+            rows.append({"WWR": wwr, "Complexity": complexity, "Measure": measure,
+                         "NParticipants": stats["N"],
+                         "NTrials": int(pd.to_numeric(trials.loc[trials["WWR"].eq(wwr)
+                                                                 & trials["Complexity"].eq(complexity), measure],
+                                                      errors="coerce").notna().sum()),
+                         "TrialsInCondition": int(trial_counts.get((wwr, complexity), 0)),
+                         **{k: stats[k] for k in ("Mean", "SD", "SE", "Median", "Q1", "Q3", "CI95Low", "CI95High")},
+                         "CI95Method": "t distribution over participant means",
+                         "BootCI95Low": low, "BootCI95High": high, "BootValid": valid,
+                         "BootIterations": iterations, "BootMethod": method})
+        for complexity in ("C0", "C1"):
+            for first, second in WWR_STEPS:
+                a, b = matrix[(complexity, first)], matrix[(complexity, second)]
+                label = f"{second} - {first}"
+                low, high, valid = _percentile_ci(draws[(complexity, second)] - draws[(complexity, first)])
+                differences.append({
+                    "Complexity": complexity, "Measure": measure, "Contrast": label,
+                    "Type": "difference of condition means",
+                    "NParticipantsFirst": int(np.isfinite(a).sum()), "NParticipantsSecond": int(np.isfinite(b).sum()),
+                    "NPairs": np.nan, "Estimate": np.nanmean(b) - np.nanmean(a) if np.isfinite(a).any()
+                    and np.isfinite(b).any() else np.nan, "SD": np.nan, "CI95Low": np.nan, "CI95High": np.nan,
+                    "BootCI95Low": low, "BootCI95High": high, "BootValid": valid, "BootMethod": method,
+                    "Note": "descriptive; not an adjusted model contrast"})
+                diff = b - a
+                both = np.isfinite(diff)
+                stats = _t_summary(pd.Series(diff[both]))
+                low, high, valid = _percentile_ci(_weighted_means(weights, np.where(both, diff, np.nan)))
+                differences.append({
+                    "Complexity": complexity, "Measure": measure, "Contrast": label,
+                    "Type": "paired difference (same participant)",
+                    "NParticipantsFirst": int(np.isfinite(a).sum()), "NParticipantsSecond": int(np.isfinite(b).sum()),
+                    "NPairs": stats["N"], "Estimate": stats["Mean"], "SD": stats["SD"],
+                    "CI95Low": stats["CI95Low"], "CI95High": stats["CI95High"],
+                    "BootCI95Low": low, "BootCI95High": high, "BootValid": valid, "BootMethod": method,
+                    "Note": "descriptive; participants with both conditions only"})
+                for person, x, y in zip(people, a, b):
+                    if np.isfinite(x) and np.isfinite(y):
+                        paired.append({"Participant": person, "Complexity": complexity, "Measure": measure,
+                                       "Contrast": label, "First": x, "Second": y, "Difference": y - x})
+    return {"participant_condition": per, "descriptives": pd.DataFrame(rows),
+            "differences": pd.DataFrame(differences), "paired": pd.DataFrame(paired)}
+
+
+def fixation_event_audit(events: pd.DataFrame | None, conflicts: pd.DataFrame | None,
+                         exclusions: pd.DataFrame) -> pd.DataFrame:
+    """R01k: what the sealed de-duplication did (one row per check)."""
+    rule = ("eye.deduplicate_fixations: rows sharing a Fixation Index within a trial form one event; "
+            "coordinates = median, duration = maximum; a coordinate range above the tolerance is a conflict "
+            "and excludes the trial")
+    rows = [{"Check": "De-duplication rule", "Value": np.nan, "Status": "documented", "Detail": rule}]
+    reasons = exclusions["Reason"].astype(str) if "Reason" in exclusions else pd.Series(dtype=str)
+    for check, pattern in (("Trials excluded for fixation coordinate conflict", "fixation_coordinate_conflict"),
+                           ("Trials excluded for share conservation failure", "attention_share_conservation_failed"),
+                           ("Trials with missing eye CSV", "missing_eye_csv")):
+        rows.append({"Check": check, "Value": int(reasons.str.contains(pattern).sum()), "Status": "counted",
+                     "Detail": "03_exclusion_log"})
+    if conflicts is None:
+        rows.append({"Check": "Coordinate conflict records", "Value": np.nan, "Status": "source not available",
+                     "Detail": OPTIONAL_EYE_FILES["conflicts"]})
+    else:
+        rows.append({"Check": "Coordinate conflict records", "Value": len(conflicts), "Status": "counted",
+                     "Detail": OPTIONAL_EYE_FILES["conflicts"]})
+    if events is None:
+        rows.append({"Check": "Event-level checks", "Value": np.nan, "Status": "source not available",
+                     "Detail": OPTIONAL_EYE_FILES["events"]})
+        return pd.DataFrame(rows)
+    keys = [c for c in ("Participant", "GlobalTrialOrder", "FixationIndex") if c in events]
+    x = pd.to_numeric(events.get("FixationX"), errors="coerce")
+    y = pd.to_numeric(events.get("FixationY"), errors="coerce")
+    duration = pd.to_numeric(events.get("FixationDuration"), errors="coerce")
+    rows += [
+        {"Check": "Events after de-duplication", "Value": len(events), "Status": "counted", "Detail": ""},
+        {"Check": "Duplicate event keys after de-duplication", "Value": int(events.duplicated(keys).sum())
+         if len(keys) == 3 else np.nan, "Status": "counted" if len(keys) == 3 else "key columns missing",
+         "Detail": "Participant, GlobalTrialOrder, FixationIndex"},
+        {"Check": "Events with missing coordinates", "Value": int((x.isna() | y.isna()).sum()), "Status": "counted",
+         "Detail": "FixationX/FixationY"},
+        {"Check": "Events with negative coordinates", "Value": int((x.lt(0) | y.lt(0)).sum()), "Status": "counted",
+         "Detail": "outside the mapped image"},
+        {"Check": "Events with non-positive duration", "Value": int(duration.le(0).sum()), "Status": "counted",
+         "Detail": "FixationDuration"},
+        {"Check": "Events flagged as coordinate conflict", "Value": int(events.get(
+            "FixationCoordinateConflict", pd.Series(dtype=bool)).map(is_truthy).sum()), "Status": "counted",
+         "Detail": "FixationCoordinateConflict"},
+    ]
+    if "AOICategory" in events:
+        for category, count in events["AOICategory"].astype(str).value_counts().sort_index().items():
+            rows.append({"Check": f"Events classified {category}", "Value": int(count), "Status": "counted",
+                         "Detail": "OffStimulus = outside the valid scene"})
+    return pd.DataFrame(rows)
+
+
+def enrich_status(trials: pd.DataFrame, qc: pd.DataFrame, trial_level: pd.DataFrame) -> pd.DataFrame:
+    """Add the sealed QC fields and participant attributes to every registered trial (R06d)."""
+    keys = ["Participant", "GlobalTrialOrder"]
+    qc_columns = [c for c in qc.columns if c in ("SoftwareTrackingRatio", "TotalSamples", "ValidSamples",
+                                                  "RecordingDuration") or str(c).startswith("TrackingPass")]
+    out = trials.merge(qc[keys + qc_columns].drop_duplicates(keys), on=keys, how="left", validate="one_to_one")
+    recorded = out[keys].merge(qc[keys].drop_duplicates(), on=keys, how="left", indicator=True)["_merge"]
+    reasons = out["EyeStatus"].astype(str)
+    out["RawFileStatus"] = np.where(reasons.str.contains("missing_eye_csv"), "missing",
+                                    np.where(recorded.eq("both").to_numpy(), "present (processed by eye QC)",
+                                             "not in eye QC (no file found or not an eye candidate)"))
+    out["Ratio_ge_0.60"] = out["ValidTrackingRatio"].ge(0.60).where(out["ValidTrackingRatio"].notna())
+    people = out.groupby("Participant")["Included"].transform("any")
+    out["ParticipantHasRetainedTrial"] = people
+    out["ExclusionLevel"] = np.where(out["Included"], "retained",
+                                     np.where(~people, "participant without any retained trial",
+                                              "single trial excluded"))
+    attributes = [c for c in ("ExperienceGroup", "Gender") if c in trial_level]
+    if attributes:
+        lookup = trial_level.drop_duplicates("Participant").set_index("Participant")[attributes]
+        for column in attributes:
+            out[column] = out["Participant"].map(lookup[column])
+        out["AttributeSource"] = np.where(out["Participant"].isin(lookup.index), "06_trial_level_eye_tracking_data",
+                                          "not available in the eye tables")
+    return out
+
+
+def retention_margins(trials: pd.DataFrame, reasons: pd.DataFrame) -> pd.DataFrame:
+    """R06r: retention by condition, round, condition x round, participant and overall,
+    against the registered denominator and against the eye-sample participants only."""
+    frame = trials.assign(Block=trials["Block"].astype(str))
+    eye_people = set(frame.loc[frame["Included"], "Participant"])
+    margins = {"overall": [], "condition": ["WWR", "Complexity"], "round": ["Block"],
+               "condition_round": ["WWR", "Complexity", "Block"], "participant": ["Participant"]}
+    logged = frame["EyeStatus"].where(~frame["Included"]).fillna("")
+    frame = frame.assign(HasLoggedReason=logged.ne("") & ~logged.isin(["not_eye_candidate_or_no_file",
+                                                                         "excluded_unspecified"]),
+                         ReasonMentions=logged.map(lambda v: len([r for r in v.split(";") if r]) if v else 0))
+    rows = []
+    for denominator, sub in (("all_registered", frame), ("eye_sample_participants",
+                                                         frame.loc[frame["Participant"].isin(eye_people)])):
+        for margin, by in margins.items():
+            groups = [((), sub)] if not by else sub.groupby(by, sort=True)
+            for key, part in groups:
+                key = key if isinstance(key, tuple) else (key,)
+                included = int(part["Included"].sum())
+                rows.append({"Margin": margin, "Denominator": denominator, **dict(zip(by, key)),
+                             "RegisteredParticipants": part["Participant"].nunique(),
+                             "RegisteredTrials": len(part), "IncludedTrials": included,
+                             "ExcludedTrials": len(part) - included,
+                             "RetentionPercent": 100 * included / len(part) if len(part) else np.nan,
+                             "ExcludedWithLoggedReason": int(part["HasLoggedReason"].sum()),
+                             "ReasonMentions": int(part["ReasonMentions"].sum())})
+    out = pd.DataFrame(rows)
+    out["CountsConsistent"] = (out["IncludedTrials"] + out["ExcludedTrials"]).eq(out["RegisteredTrials"]) \
+        & out["ReasonMentions"].ge(out["ExcludedWithLoggedReason"])
+    return out
 
 
 def _write(frame: pd.DataFrame, path: Path) -> Path:
@@ -490,6 +807,8 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *, r_
     inputs = [config["trial_order_mapping"], *eye.values(), *eeg.values()]
     if config.get("questionnaire_sample_decision"):
         inputs.append(config["questionnaire_sample_decision"])
+    optional = {name: Path(config["eye_stage2_dir"]) / filename for name, filename in OPTIONAL_EYE_FILES.items()}
+    inputs += [str(path) for path in optional.values() if path.is_file()]
     write_input_hashes(outdir, inputs)
 
     qc = _canonical(read_table(eye["qc"]))
@@ -507,6 +826,9 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *, r_
     _write(seconds["trials"], outdir / "R01b_fixation_seconds_trial_level.csv")
     _write(seconds["qa"], outdir / "R01c_fixation_seconds_QA.csv")
     results["seconds"] = seconds["summary"]
+    events = _canonical(read_table(optional["events"])) if optional["events"].is_file() else None
+    conflicts = read_table(optional["conflicts"]) if optional["conflicts"].is_file() else None
+    _write(fixation_event_audit(events, conflicts, exclusions), outdir / "R01k_fixation_deduplication_audit.csv")
     primary = trial_level.loc[trial_level["IncludedPrimary"].map(is_truthy)]
     share = _condition_mean_table(primary, ["TableShare", "WindowShare", "RawCompetition"])
     _write(share, outdir / "R01d_share_by_condition_participant_means.csv")
@@ -517,6 +839,17 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *, r_
     _write(zero["model_n"], outdir / "R03b_model_sample_sizes.csv")
 
     kept = retention(mapping, qc, trial_level, exclusions)
+    kept["trials"] = enrich_status(kept["trials"], qc, trial_level)
+    full = trial_table(seconds["trials"], kept["trials"], qc, trial_level, trial_aoi)
+    _write(full, outdir / "R01f_trial_table_primary.csv")
+    described = seconds_descriptives(full, TFD_MEASURES,
+                                     iterations=int(settings.get("bootstrap_iterations", BOOTSTRAP_ITERATIONS)),
+                                     seed=int(settings.get("bootstrap_seed", BOOTSTRAP_SEED)))
+    _write(described["participant_condition"], outdir / "R01g_participant_condition_means.csv")
+    _write(described["descriptives"], outdir / "R01h_seconds_descriptives_bootstrap.csv")
+    _write(described["differences"], outdir / "R01i_WWR_differences_condition_and_paired.csv")
+    _write(described["paired"], outdir / "R01j_paired_differences_participant_level.csv")
+    _write(retention_margins(kept["trials"], kept["reasons"]), outdir / "R06r_retention_margins.csv")
     _write(kept["by_condition"], outdir / "R06a_eye_retention_by_condition_round.csv")
     _write(kept["reasons"], outdir / "R06b_eye_exclusion_reasons_by_condition_round.csv")
     _write(kept["overall"], outdir / "R06c_eye_retention_overall.csv")
@@ -567,7 +900,7 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *, r_
         if "OrderGroup" in mapping else pd.Series(dtype=str)
     eye_people = primary.assign(OrderGroup=primary["Participant"].map(order_lookup)) \
         if "OrderGroup" not in primary else primary
-    _write(sequence_counts(eye_people, eeg_common, questionnaire), outdir / "R07_sequence_group_counts.csv")
+    _write(sequence_counts(eye_people, eeg_common, questionnaire, mapping), outdir / "R07_sequence_group_counts.csv")
     sequence = (mapping.groupby(["OrderGroup", "Block", "PositionWithinBlock", "WWR", "Complexity"])
                 ["Participant"].nunique().rename("Participants").reset_index())
     sequence["UniqueConditionAtPosition"] = ~sequence.duplicated(

@@ -157,9 +157,13 @@ Fig. 7 convention).
 | `R03a`–`R03b` | zero-window trials | Trials with no window fixation (log Window Enrichment undefined) by condition × round; N of every model |
 | `R04` | total power definition | Total 1–45 Hz power = absolute ÷ relative band power; the stage stops if theta/alpha/beta disagree (> 1e-8) |
 | `R05a`–`R05b` | is occipital theta driven by the denominator | log10 total power through the production `eeg_audit.R` (unchanged) and the same CR2 factor tests; occipital theta C1−C0 on the relative, log10-absolute and log10-total scales per onset trim. Labelled post hoc; the total-power rows belong to no registered family and have no joint q |
-| `R06a`–`R06d` | eye-data retention | Registered / retained trials by condition × round and exclusion reason |
+| `R01f`–`R01g` | R1-1 trial table (supervisor Command 01) | Every primary trial: design, QC fields of the sealed run, seconds, shares, `{AOI}_Visited` (equipment empty in C0: structurally absent), valid tracking duration (below); participant × condition means |
+| `R01h`–`R01j` | R1-1 descriptives | Per condition: N participants / trials, mean, SD, SE, median, quartiles, t CI and a participant cluster bootstrap CI (5000 resamples, seed 20261212, percentile, all records of a participant resampled together); WWR differences within C0/C1 as differences of condition means and as paired differences (same participants, with N pairs); participant-level pairs |
+| `R01k` | R1-1 fixation de-duplication | Rule of the sealed run (one event per Fixation Index within a trial; median coordinates, maximum duration; trials with conflicting coordinates excluded) and counts from the sealed event and conflict tables when present |
+| `R06a`–`R06d` | eye-data retention | Registered / retained trials by condition × round and exclusion reason; R06d adds the QC fields, the 60% flag, raw-file status and the exclusion level (single trial vs participant without any retained trial) |
+| `R06r` | R1-6 retention margins | Retention overall, by condition, round, condition × round and participant, against all registered participants and against the eye sample; logged reasons per excluded trial and a consistency flag |
 | `R06t` | R1-6 tracking quality within retained trials | Valid tracking ratio, recording duration and valid-scene fixation time (mean, SD, median, quartiles, range) by condition × round for retained trials; the ratio alone for trials not retained. Retention cannot show tracking loss inside a retained trial; this table can |
-| `R07` | sequence balance | Participants per order group for eye, EEG common-QC and (if given) the questionnaire sample |
+| `R07` | sequence balance | Participants per order group for all registered participants, eye, EEG common-QC and (if given) the questionnaire sample |
 | `R09` | — | Reconciliation with the manuscript (46/434; Fig. 7 shares; Table 6 occipital theta; 43/488) |
 
 Run:
@@ -171,6 +175,16 @@ python scripts/run_reviewer_revision.py r1-evidence --config configs/reviewer_r1
 
 `--skip-r` writes the Python tables only (R01, R03, R04, R06, R07 and the
 sealed rows of R05b).
+
+Valid tracking duration (seconds). The sealed QC holds the sample counts and the
+recording span (last minus first timestamp), not the per-sample timestamps. The
+duration is ValidSamples × the trial's mean sample interval,
+RecordingDuration / (TotalSamples − 1), exact for regular sampling. It is used only
+when the mean interval varies by at most 5% (coefficient of variation) across
+trials; otherwise it stays empty and `ValidTrackingDuration_status` says why. The
+ratio is never multiplied by a nominal 60 s. AOI time per second of valid tracking
+(`*_per_ValidTracking`) is derived from it. The authors should confirm that the eye
+tracker sampled at a fixed rate.
 
 R07b lists the condition at every presentation position in each round and
 flags conflicting orders within a sequence group. EEG trim tables must have
@@ -204,9 +218,12 @@ because that refit has nothing to be verified against.
 | `R08a`–`R08d` | R1-2 S3 vs gaze within person | S3 on Table / Window Share split into within-person (trial − own mean) and between-person (own mean − grand mean) parts, per 10 percentage points, controlling WWR × Complexity and the registered covariates; random-slope, random-intercept and within-condition (round-to-round) variants; CR2 tests; repeated-measures correlation |
 | `R10a`–`R10d` | R1-6 first round only | WWR pairwise and C1 − C0 contrasts with 95% CI for the six eye outcomes and S1–S5, full sample vs round 1 (Block term dropped) |
 | `R10g` | R1-6 first round only | CR2 tests (Satterthwaite df, 95% CI) of every fixed effect of the full and round-1 eye LMMs |
-| `R10h` | R1-6 first round only | The 14 Table 2 effects, each in three layers kept apart: sealed full-sample ordered-beta (logit scale, likelihood Wald CI), LMM model-based CI, LMM CR2 CI; full sample vs round 1. No round-1 ordered-beta model was part of the conducted analysis, and none is fitted (rows say `not_fitted`). The effect list is `r1_models.table2_effects` and can be overridden in the config |
+| `R10h` | R1-6 first round only | The 14 Table 2 effects, each in three layers kept apart: sealed full-sample ordered-beta (logit scale, likelihood Wald CI), LMM model-based CI, LMM CR2 CI; full sample vs round 1. Each row carries the adjusted p copied from the sealed table (never recomputed) and the fit status. The round-1 ordered-beta rows come from R10i (below). The effect list is `r1_models.table2_effects` and can be overridden in the config |
+| `R10i`–`R10k` | R1-6 round-1 ordered-beta (supplementary) | The primary ordered-beta model refitted in this revision (same formula, Block dropped in round 1). Its full-sample fit is compared with the sealed Family A table (R10k); only if every coefficient reproduces are the round-1 rows used in R10h, labelled as a supplementary refit, not an original result. Otherwise they are withheld with the reason; the stage does not stop, because the conducted analysis does not depend on them |
+| `R10_input`, `R08m` | supervisor Commands 04/05 | Round-1 trials used by the models; matched questionnaire–eye trials with S1–S5, seconds and tracking fields |
+| `R11c`–`R11d` | R1-3 pixel audit | Per scene and AOI: image size, valid-scene pixels, polygon and vertex counts, out-of-bounds vertices, union vs sum of polygon pixels (within-category overlap), between-category overlap before and after resolution, mask pixels outside the valid scene; the polygon vertex table |
 | `R11_R12_*`, `R12b` | R1-3 projection, direction, area | Per image and AOI: pixel share, cos-latitude spherical share, solid angle, centroid azimuth / elevation, azimuth extent, share inside the forward field at onset, nearest angle from forward; consistency of the table position across images |
-| `R13*` | R1-3 area basis | Which basis the sealed enrichment used (checked against the sealed areas); family B models and the sealed WWR post hoc under both bases |
+| `R13*` | R1-3 area basis | Which basis the sealed enrichment used (checked against the sealed areas); family B models and the sealed WWR post hoc under both bases. R13b gives Holm-adjusted p (3 pairs) and, because `emmeans` with `adjust = "holm"` returns Bonferroni-adjusted intervals, says so in `CI.adjust.method`; unadjusted p and CI are alongside |
 | `R14a`–`R14c` | R1-3 window visible vs selected | Scan of raw headers for head-pose columns; window-in-view time, the share of that time spent fixating the window, and the visible window fraction by condition |
 | `R15a`–`R15c` | R2 exercise frequency (= `ExperienceGroup`, Q1.4) | Every `ExperienceGroup` main and interaction term across eye, EEG and questionnaire outputs with CI and q; group × sequence / sex counts per sample; per-participant consistency of the group across modalities (stops on conflict). Q1.5 is not used |
 
@@ -286,11 +303,11 @@ text to `REVISION_RULES.md`; that text is not stored in this repository.
 
 | Folder | Reviewer point | Sources |
 |---|---|---|
-| `Step01_Absolute_TFD` | R1-1 | R01a–R01d, R06t, R09 |
-| `Step02_AOI_Audit` | R1-3 | R11_R12, R03a–b, R01b zero counts, R13b / R13 QA, R14a, AOI masks |
-| `Step03_EyeTracking_QC` | R1-6 | R06a–R06d, R06t, R07, R07b |
-| `Step04_First_Round` | R1-6 | R10a–R10d, R10g, R10h |
-| `Step05_Subjective_Gaze_Matching` | R1-2 (data preparation only) | R08 input, R08f–R08h, R15d, Q03 |
+| `Step01_Absolute_TFD` | R1-1 | R01c–R01k, R06t, R09 |
+| `Step02_AOI_Audit` | R1-3 | R11_R12, R11c–d, R03a–b, R01b zero counts, R13b / R13 QA, R14a, AOI masks |
+| `Step03_EyeTracking_QC` | R1-6 | R06a–R06d, R06r, R06t, R07, R07b |
+| `Step04_First_Round` | R1-6 | R10_input, R10a–R10d, R10g–R10k |
+| `Step05_Subjective_Gaze_Matching` | R1-2 (data preparation only) | R08m, R08f–R08h, R15d, R01f, Q03, Q05 |
 | `Beyond_Stage1` | model-based answers for the supervisor's decision | R02b–c, R04, R05b, R08b, R08e, R10g (Block and position terms), R06e, R15a–b |
 
 Each step has one workbook (data and statistics sheets, one `FigXX_Data` sheet per
@@ -304,9 +321,21 @@ per figure that reads only its workbook sheet and writes SVG, PDF and 600 dpi PN
 basis and risk) and `ACCEPTANCE_CHECKLIST.md`, which also lists participant codes
 that look like names.
 
-Deliberately not exported (low value for the revision, or misleading): bootstrap
-and paired descriptive differences that duplicate the model contrasts, equipment
-zero counts, AOI vertex tables, a new round-1 ordered-beta fit, the gaze-centred
+Each step's `Scripts/` folder also holds the analysis code that produced its
+sources (`Scripts/analysis/`), the R session information and `RUN.md` (commands,
+run id, commit, per-stage manifests, package versions, seeds).
+
+`Command_Compliance.xlsx` lists every requirement of Commands 00–05 (short
+paraphrases; the supervisor's text is not stored here) with its status, the
+evidence or the reason, and the risk. Statuses are computed from the package that
+was just written (sheets, columns, figures, files, reproduction checks); only items
+the package deliberately does not follow, or that need the authors, carry a fixed
+status with the reason (`Deviated`, `Needs author input`). Each step's `STATUS.md`
+repeats its command's rows, and `ACCEPTANCE_CHECKLIST.md` lists all open items.
+Finally the folder is zipped beside it (`BAE_Revision/<run-id>.zip`) and the archive
+is verified.
+
+Deliberately not exported (outside the commands, or misleading): the gaze-centred
 visibility proxy (it makes "in view" follow "looked at"), R10e, R03c and R01e.
 Seconds are descriptive only: seconds = tracked time × share, so a difference in
 tracking loss moves seconds without any change in where people looked.

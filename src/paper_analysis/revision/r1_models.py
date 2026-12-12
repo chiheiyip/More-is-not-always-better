@@ -40,8 +40,8 @@ from paper_analysis.teacher.state import (
 )
 from paper_analysis.utils.io import is_truthy, read_table
 
-from .validation import compare_coefficients, require_reproduction
-from .r1_evidence import _canonical, _condition_mean_table, fixation_seconds, retention
+from .validation import PASSING, compare_coefficients, require_reproduction
+from .r1_evidence import _canonical, _condition_mean_table, fixation_seconds, retention, valid_tracking_duration
 
 STAGE = "reviewer-r1-models"
 R_SCRIPT = Path("analysis/r/revision_r1_models.R")
@@ -425,16 +425,46 @@ def _pick(frame: pd.DataFrame, names: tuple[str, ...]):
     return pd.Series(np.nan, index=frame.index)
 
 
+def ordered_beta_refit(outdir: Path, family_a: pd.DataFrame | None,
+                       tolerance: float) -> tuple[pd.DataFrame | None, str]:
+    """R10k: check the supplementary ordered-beta refit before its first-round rows are used.
+
+    The first-round ordered-beta model was not part of the original sensitivity analysis.
+    It is refitted with the primary model's formula; its full-sample fit must reproduce the
+    sealed Family A coefficients, otherwise the first-round rows are withheld (not blocked
+    stage-wide, because the conducted analysis does not depend on them).
+    """
+    path = outdir / "R10i_ordered_beta_full_vs_first_round.csv"
+    if not path.is_file():
+        return None, "not_fitted: refit output missing"
+    refit = pd.read_csv(path, encoding="utf-8-sig")
+    if family_a is None or not len(family_a):
+        return None, "withheld: sealed Family A table missing, refit cannot be verified"
+    check = verify(refit, family_a, new_model="eye_full", sealed_model="teacher_eye_ordered_beta_mixed",
+                   tolerance=tolerance, label="ordered-beta full refit vs sealed Family A",
+                   expected=("TableShare", "WindowShare"))
+    _write(check, outdir / "R10k_ordered_beta_refit_check.csv")
+    if check.empty or not check["status"].isin(PASSING).all():
+        return None, "withheld: full-sample refit did not reproduce sealed Family A"
+    return refit, "estimated (supplementary refit of the primary model, verified on the full sample)"
+
+
 def table2_effects(fixed: pd.DataFrame, cr2: pd.DataFrame, diagnostics: pd.DataFrame,
-                   family_a: pd.DataFrame | None, effects=None) -> pd.DataFrame:
+                   family_a: pd.DataFrame | None, effects=None, *, beta_refit: pd.DataFrame | None = None,
+                   beta_status: str = "not_fitted: the conducted first-round analysis is LMM only") -> pd.DataFrame:
     """R10h: every Table 2 effect, full vs first round, one row per model layer and sample.
 
     Layers are never mixed: ordered-beta (logit scale) and LMM (outcome scale, model-based
-    Wald CI or CR2 CI) are separate rows. No first-round ordered-beta model was part of
-    the conducted sensitivity analysis, so that row is recorded as not fitted.
+    Wald CI or CR2 CI) are separate rows. The full-sample ordered-beta row is the sealed
+    Family A estimate. The first-round ordered-beta row comes from a supplementary refit of
+    the same model (``beta_refit``), used only when its full-sample fit reproduced the
+    sealed table; otherwise the row carries ``beta_status``.
     """
     effects = [(o, tuple(levels)) for o, levels in (effects or TABLE2_EFFECTS)]
-    sizes = diagnostics.set_index(["outcome", "model"]) if len(diagnostics) else pd.DataFrame()
+    sizes = diagnostics.copy() if len(diagnostics) else pd.DataFrame(columns=["outcome", "model"])
+    if "Layer" not in sizes:
+        sizes["Layer"] = "LMM"
+    sizes = sizes.drop_duplicates(["Layer", "outcome", "model"]).set_index(["Layer", "outcome", "model"])
     layers = []
     lmm = fixed.assign(Layer="LMM", Inference="model-based Wald CI", Scale="outcome scale",
                        SE=_pick(fixed, ("std.error",)), CI_low=_pick(fixed, ("conf.low",)),
@@ -451,8 +481,18 @@ def table2_effects(fixed: pd.DataFrame, cr2: pd.DataFrame, diagnostics: pd.DataF
                                   Scale="logit (mean)", SE=_pick(beta, ("std.error.likelihood", "std.error")),
                                   CI_low=_pick(beta, ("conf.low",)), CI_high=_pick(beta, ("conf.high",)),
                                   df=np.nan, p=_pick(beta, ("p.value.likelihood", "p.value"))))
+    if beta_refit is not None and len(beta_refit):
+        first_beta = beta_refit.loc[beta_refit["model"].eq("eye_first_round")]
+        if "component" in first_beta:
+            first_beta = first_beta.loc[first_beta["component"].isna() | first_beta["component"].eq("cond")]
+        layers.append(first_beta.assign(Layer="ordered-beta", Inference="likelihood Wald CI", Scale="logit (mean)",
+                                        SE=_pick(first_beta, ("std.error",)), CI_low=_pick(first_beta, ("conf.low",)),
+                                        CI_high=_pick(first_beta, ("conf.high",)), df=np.nan,
+                                        p=_pick(first_beta, ("p.value",))))
     pool = pd.concat(layers, ignore_index=True)
     pool = pool.loc[pool["model"].isin(["eye_full", "eye_first_round"]) & pool["term"].notna()]
+    if "component" in pool:
+        pool = pool.loc[pool["component"].isna() | pool["component"].eq("cond")]
     pool["levels"] = pool["term"].map(_term_levels)
     rows = []
     for outcome, levels in effects:
@@ -466,8 +506,8 @@ def table2_effects(fixed: pd.DataFrame, cr2: pd.DataFrame, diagnostics: pd.DataF
                                & pool["model"].eq(model) & pool["levels"].eq(wanted)]
                 base = {"Outcome": outcome, "Effect": " x ".join(levels), "Layer": layer, "Inference": inference,
                         "Sample": sample, "Reference": "WWR15, C0, High (Q1.4), Female"}
-                if layer == "ordered-beta" and sample == "first_round":
-                    rows.append({**base, "Status": "not_fitted: the conducted first-round analysis is LMM only"})
+                if layer == "ordered-beta" and sample == "first_round" and beta_refit is None:
+                    rows.append({**base, "Status": beta_status})
                     continue
                 if hit.empty:
                     missing_table = layer == "ordered-beta" and (family_a is None or not len(family_a))
@@ -475,17 +515,158 @@ def table2_effects(fixed: pd.DataFrame, cr2: pd.DataFrame, diagnostics: pd.DataF
                                  else "term_not_found"})
                     continue
                 row = hit.iloc[0]
-                size_key = (outcome, model)
+                size_key = (layer, outcome, model)
+                if size_key not in sizes.index:  # sealed ordered-beta full sample: same data as the LMM refit
+                    size_key = ("LMM", outcome, model)
                 n = sizes["n"].get(size_key, np.nan) if "n" in sizes else np.nan
                 participants = sizes["participants"].get(size_key, np.nan) if "participants" in sizes else np.nan
+                estimated = np.isfinite(pd.to_numeric(row["estimate"], errors="coerce"))
+                supplementary = layer == "ordered-beta" and sample == "first_round"
                 rows.append({**base, "Term": row["term"], "Scale": row["Scale"], "Trials": n,
                              "Participants": participants, "Estimate": row["estimate"], "SE": row["SE"],
                              "df": row["df"], "CI_low": row["CI_low"], "CI_high": row["CI_high"], "p": row["p"],
-                             "Status": "estimated" if np.isfinite(pd.to_numeric(row["estimate"], errors="coerce"))
+                             "Status": (beta_status if supplementary else "estimated") if estimated
                              else "not_estimable"})
     columns = ["Outcome", "Effect", "Term", "Layer", "Inference", "Scale", "Sample", "Reference", "Participants",
                "Trials", "Estimate", "SE", "df", "CI_low", "CI_high", "p", "Status"]
     return pd.DataFrame(rows).reindex(columns=columns)
+
+
+ADJUSTED_COLUMNS = ("p.value.BH", "p.value.holm", "q.value", "q", "p.adjusted", "joint_q")
+
+
+def attach_adjusted_and_fit(effects: pd.DataFrame, sealed: list[tuple[str, str, pd.DataFrame, str | None]],
+                            diagnostics: pd.DataFrame) -> pd.DataFrame:
+    """Add the adjusted p value recorded in the sealed tables (never recomputed) and the fit status.
+
+    ``sealed`` holds (Layer, Sample, table, source label). A row gets the first adjusted
+    column the sealed table has for the same outcome and term; otherwise it stays blank
+    and says so. Fit status comes from the refit diagnostics of the same outcome and sample.
+    """
+    out = effects.copy()
+    out["SealedAdjustedP"] = np.nan
+    out["SealedAdjustedPSource"] = "no adjusted p in the sealed table"
+    for layer, sample, table, label in sealed:
+        if table is None or not len(table) or "term" not in table:
+            continue
+        column = next((c for c in ADJUSTED_COLUMNS if c in table), None)
+        if column is None:
+            continue
+        lookup = table.assign(levels=table["term"].map(_term_levels))
+        for index, row in out.loc[out["Layer"].eq(layer) & out["Sample"].eq(sample) & out["Term"].notna()].iterrows():
+            hit = lookup.loc[lookup["outcome"].eq(row["Outcome"]) & lookup["levels"].eq(_term_levels(row["Term"]))]
+            if len(hit):
+                out.loc[index, "SealedAdjustedP"] = pd.to_numeric(hit[column], errors="coerce").iloc[0]
+                out.loc[index, "SealedAdjustedPSource"] = f"{label}, column {column} (family as defined there)"
+    if len(diagnostics):
+        fit = diagnostics.assign(Sample=diagnostics["model"].map({"eye_full": "full", "eye_first_round": "first_round"}))
+        fit = fit.dropna(subset=["Sample"]).rename(columns={"outcome": "Outcome", "status": "FitStatus",
+                                                            "singular": "Singular", "convergence": "ConvergenceMessage"})
+        keep = [c for c in ("FitStatus", "Singular", "ConvergenceMessage") if c in fit]
+        if "Layer" not in fit:
+            fit["Layer"] = "LMM"
+        # Full-sample ordered-beta rows are sealed estimates, so only refits carry a fit status.
+        refit = out["Layer"].eq("LMM") | (out["Layer"].eq("ordered-beta") & out["Sample"].eq("first_round"))
+        merged = out.loc[refit, ["Layer", "Outcome", "Sample"]].merge(
+            fit[["Layer", "Outcome", "Sample", *keep]], how="left", on=["Layer", "Outcome", "Sample"],
+            validate="many_to_one")
+        for column in keep:
+            out.loc[refit, column] = merged[column].to_numpy()
+        sealed_beta = out["Layer"].eq("ordered-beta") & out["Sample"].eq("full")
+        out.loc[sealed_beta, "FitStatus"] = "sealed estimate (not refitted in this stage)"
+    return out
+
+
+def first_round_trials(model_input: pd.DataFrame) -> pd.DataFrame:
+    """R10_input: the primary trials of round 1, i.e. the data of the first-round models."""
+    primary = model_input.loc[model_input["IncludedPrimary"].map(is_truthy)]
+    return primary.loc[pd.to_numeric(primary["Block"], errors="coerce").eq(1)].copy()
+
+
+def matched_full(trial_level: pd.DataFrame, questionnaire: pd.DataFrame, seconds: pd.DataFrame,
+                 qc: pd.DataFrame) -> pd.DataFrame:
+    """R08m: every matched questionnaire-eye trial with all ratings, outcomes, seconds and tracking."""
+    outcomes = [c for c in ("TableShare", "WindowShare", "RawCompetition", "LogTableEnrichment",
+                            "LogWindowEnrichment", "AdjustedCompetition", "AOIImageID") if c in trial_level]
+    eye = trial_level.loc[trial_level["IncludedPrimary"].map(is_truthy), KEYS + ["WWR", "Complexity", *outcomes]]
+    design = [c for c in ("WWR", "Complexity", "ExperienceGroup", "Gender", "Block", "PositionWithinBlock",
+                          "OrderGroup") if c in questionnaire]
+    ratings = [c for c in ("S1", "S2", "S3", "S4", "S5") if c in questionnaire]
+    merged = questionnaire[KEYS + design + ratings].merge(eye, on=KEYS, how="inner", validate="one_to_one",
+                                                          suffixes=("", "_eye"))
+    if (merged["WWR"].ne(merged["WWR_eye"]) | merged["Complexity"].ne(merged["Complexity_eye"])).any():
+        raise StageBlockedError("Matched trials disagree on WWR/Complexity between questionnaire and eye data")
+    merged = merged.drop(columns=["WWR_eye", "Complexity_eye"])
+    time_columns = ["Table_s", "Window_s", "Equipment_s", "SceneRemainder_s", "ValidSceneFixation_s",
+                    "RecordingDuration_s"]
+    merged = merged.merge(seconds[KEYS + [c for c in time_columns if c in seconds]], on=KEYS, how="left",
+                          validate="one_to_one")
+    tracking = [c for c in ("ValidTrackingRatio", "SoftwareTrackingRatio") if c in qc]
+    merged = merged.merge(qc[KEYS + tracking].drop_duplicates(KEYS), on=KEYS, how="left", validate="one_to_one")
+    merged = merged.merge(valid_tracking_duration(qc), on=KEYS, how="left", validate="one_to_one")
+    return merged
+
+
+def aoi_pixel_audit(scenes: dict[str, dict[str, Any]]) -> dict[str, pd.DataFrame]:
+    """R11c/R11d: pixel audit of the original AOI polygons and their vertex table.
+
+    The sealed area (SealedAOIAreaShare in R11_R12) and this independent count stand side
+    by side; nothing replaces the original algorithm. Masks are drawn from the polygons
+    exactly as the eye stage does (one polygon at a time here, to measure overlaps).
+    """
+    from PIL import Image, ImageDraw
+
+    from paper_analysis.eye_tracking.aoi import load_aoi_document
+    from paper_analysis.teacher.eye import _canonical_aoi_name
+
+    audit, vertices = [], []
+    for image_id, entry in scenes.items():
+        scene = entry["scene"]
+        polygons, _ = load_aoi_document(scene.source_json)
+        width, height = scene.width, scene.height
+        base_size = None
+        if scene.base_image is not None:
+            with Image.open(scene.base_image) as image:
+                base_size = image.size
+        by_category: dict[str, list] = {}
+        for polygon in polygons:
+            category = _canonical_aoi_name(polygon.class_name)
+            by_category.setdefault(category, []).append(polygon)
+            for order, (x, y) in enumerate(polygon.points, start=1):
+                vertices.append({"AOIImageID": image_id, "AOICategory": category, "SourceClass": polygon.class_name,
+                                 "PolygonID": polygon.polygon_id, "VertexOrder": order, "X_px": x, "Y_px": y,
+                                 "OutOfBounds": bool(x < 0 or y < 0 or x > width or y > height),
+                                 "Origin": "top-left of the AOI canvas", "Unit": "pixel",
+                                 "CanvasWidth_px": width, "CanvasHeight_px": height})
+        common = {"AOIImageID": image_id, "Width_px": width, "Height_px": height, "TotalPixels": width * height,
+                  "ValidScenePixels": int(scene.valid_scene.sum()), "ValidSceneReliable": scene.valid_scene_reliable,
+                  "BaseImageSize": f"{base_size[0]}x{base_size[1]}" if base_size else "no base image",
+                  "BaseImageMatchesCanvas": (base_size == (width, height)) if base_size else np.nan,
+                  "BetweenCategoryOverlapPixels_original": scene.original_overlap_pixels,
+                  "BetweenCategoryOverlapPixels_after_resolution": scene.overlap_pixels,
+                  "OverlapResolution": scene.overlap_resolution or "none recorded"}
+        for category in sorted(set(by_category) | set(scene.masks)):
+            items = by_category.get(category, [])
+            stack = np.zeros((height, width), dtype=np.int32)
+            for polygon in items:
+                image = Image.new("1", (width, height), 0)
+                ImageDraw.Draw(image).polygon(polygon.points, fill=1)
+                stack += np.asarray(image, dtype=np.int32)
+            union = stack > 0
+            mask = scene.masks.get(category)
+            audit.append({**common, "AOICategory": category, "Polygons": len(items),
+                          "Vertices": sum(len(p.points) for p in items),
+                          "VerticesOutOfBounds": sum(1 for p in items for x, y in p.points
+                                                     if x < 0 or y < 0 or x > width or y > height),
+                          "UnionPixels_polygons": int(union.sum()),
+                          "SumOfPolygonPixels": int(stack.sum()),
+                          "WithinCategoryOverlapPixels": int(stack.sum() - union.sum()),
+                          "MaskPixels_used": int(mask.sum()) if mask is not None else np.nan,
+                          "MaskPixelsOutsideValidScene": int((mask & ~scene.valid_scene).sum())
+                          if mask is not None else np.nan,
+                          "Status": "structurally absent" if not items and mask is not None and not mask.any()
+                          else "ok"})
+    return {"audit": pd.DataFrame(audit), "vertices": pd.DataFrame(vertices)}
 
 
 def _enrichment(share: pd.Series, area: pd.Series) -> pd.Series:
@@ -771,7 +952,9 @@ def model_warnings(outdir: Path) -> list[dict]:
     warnings = []
     for name in ("R08c_S3_gaze_diagnostics.csv", "R06h_tracking_failure_diagnostics.csv",
                  "R10c_first_round_vs_full_diagnostics.csv", "R13d_enrichment_diagnostics_by_area_basis.csv",
-                 "R10f_exploratory_diagnostics.csv"):
+                 "R10f_exploratory_diagnostics.csv", "R10j_ordered_beta_diagnostics.csv"):
+        if name == "R10j_ordered_beta_diagnostics.csv" and not (outdir / name).is_file():
+            continue
         for row in pd.read_csv(outdir / name).fillna("").to_dict("records"):
             if row["status"] != "fit" or is_truthy(row.get("singular")) or row.get("convergence"):
                 warnings.append({"source": name, "outcome": row["outcome"], "model": row.get("model"),
@@ -820,6 +1003,9 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *, r_
                                                        for e in scenes.values()}))
     _write(geometry["geometry"], outdir / "R11_R12_AOI_area_and_azimuth_by_image.csv")
     _write(geometry["table_check"], outdir / "R12b_table_azimuth_consistency.csv")
+    pixels = aoi_pixel_audit(scenes)
+    _write(pixels["audit"], outdir / "R11c_AOI_pixel_and_overlap_audit.csv")
+    _write(pixels["vertices"], outdir / "R11d_AOI_polygon_vertices.csv")
     summary["table_azimuth_check"] = geometry["table_check"]["Status"].iloc[0]
 
     # Window in view (R14)
@@ -855,6 +1041,9 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *, r_
     summary["S3_participants_without_within_variation"] = int(audit["participants"]["NoWithinPersonVariation"].sum())
     summary["S3_eye_participants"] = int(s3_input["Participant"].nunique())
     summary["S3_eye_trials"] = int(len(s3_input))
+    seconds_all = fixation_seconds(trial_aoi, qc, trial_level)["trials"]
+    _write(matched_full(trial_level, questionnaire, seconds_all, qc), outdir / "R08m_matched_trials_all_fields.csv")
+    _write(first_round_trials(model_input), outdir / "R10_input_first_round_trials.csv")
     status = retention(mapping, qc, trial_level, exclusions)["trials"]
     tracking = status.loc[status["IncludedPrimary"].notna()].copy()
     tracking["PositionWithinBlockCentered"] = pd.to_numeric(tracking["PositionWithinBlock"]) - 3.5
@@ -902,14 +1091,23 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *, r_
                                              "R13b_enrichment_WWR_posthoc_by_area_basis.csv"])
         family_a = pd.read_csv(files["family_a"]) if files["family_a"].is_file() else None
         cr2_first = pd.read_csv(outdir / "R10g_first_round_vs_full_CR2.csv")
-        effects = table2_effects(first, cr2_first, pd.read_csv(outdir / "R10c_first_round_vs_full_diagnostics.csv"),
-                                 family_a, settings.get("table2_effects"))
+        diagnostics = pd.read_csv(outdir / "R10c_first_round_vs_full_diagnostics.csv")
+        beta_refit, beta_status = ordered_beta_refit(outdir, family_a, tolerance)
+        summary["ordered_beta_first_round"] = beta_status
+        if (outdir / "R10j_ordered_beta_diagnostics.csv").is_file():
+            diagnostics = pd.concat([diagnostics.assign(Layer="LMM"), pd.read_csv(
+                outdir / "R10j_ordered_beta_diagnostics.csv").assign(Layer="ordered-beta")], ignore_index=True)
+        effects = table2_effects(first, cr2_first, diagnostics, family_a, settings.get("table2_effects"),
+                                 beta_refit=beta_refit, beta_status=beta_status)
+        effects = attach_adjusted_and_fit(effects, [
+            ("LMM", "full", pd.read_csv(files["cr2"]), "12_CR2_robust_results"),
+            ("LMM", "first_round", pd.read_csv(files["block1"]), "14_block1_sensitivity_models"),
+            ("ordered-beta", "full", family_a, "09_familyA_primary_models")], diagnostics)
         _write(effects, outdir / "R10h_table2_effects_full_vs_first_round.csv")
         summary["table2_effects"] = effects["Status"].value_counts().to_dict()
         summary["refit_status"] = "reproduced"
         summary["verified_coefficients"] = len(check)
-        seconds = fixation_seconds(trial_aoi, qc, trial_level)["trials"]
-        sensitivity = trial_level.merge(seconds[KEYS + ["Table_s", "Window_s", "SceneRemainder_s"]],
+        sensitivity = trial_level.merge(seconds_all[KEYS + ["Table_s", "Window_s", "SceneRemainder_s"]],
                                         on=KEYS, how="inner", validate="one_to_one")
         sensitivity_path = _write(sensitivity, outdir / "R01_input_eye_sensitivity.csv")
         _run_r(config, repo_root, "eye_sensitivity", sensitivity_path, outdir, settings)
