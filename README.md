@@ -60,6 +60,9 @@ The teacher workflow's questionnaire block analyses the 42-person EEG-valid
 cohort (504 trials); for the revision this is superseded by the manuscript
 sample (53 participants, 636 trials) in `scripts/run_reviewer_revision.py
 questionnaire-manuscript` (see [docs/REVIEWER_R1_REVISION.md](docs/REVIEWER_R1_REVISION.md)).
+Reviewer 1 eye/EEG evidence for the same revision is produced by the `r1-evidence`
+and `r1-models` subcommands of the same script. They read sealed outputs into new
+directories and leave the established stages and their reuse fingerprints untouched.
 The eye primary analysis retains the independently QC-qualified A-person cohort.
 Formal stage narratives are delivered as Markdown alongside machine-readable
 Excel/CSV tables, figures and logs.

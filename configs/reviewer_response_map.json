@@ -49,6 +49,111 @@
       "reviewer_concern": "Discussion overgeneralizes beyond the evidence.",
       "action": "Generate claim strength table and downgrade weak claims.",
       "evidence_file": "outputs/07_paper_tables/claim_strength_table.csv"
+    },
+    {
+      "issue_id": "BAE1_R1.1_TABLE_VS_WINDOW",
+      "manuscript": "BAE-D-26-09554 round 1",
+      "reviewer_concern": "Larger windows raised Window Share but no Table Share WWR contrast survived Holm; a smaller table-window difference does not show attention was drawn away from tables. Report fixation seconds.",
+      "action": "Report fixation seconds per AOI and Table Share WWR contrasts with 95% CI (marginal and within C0/C1); revise abstract/conclusion to separate 'more attention to windows' from 'less attention to tables'.",
+      "evidence_file": "outputs/revision_runs/<run-id>/reviewer_r1_evidence/R01a_fixation_seconds_by_condition.csv; outputs/revision_runs/<run-id>/reviewer_r1_evidence/R02b_share_WWR_contrasts.csv"
+    },
+    {
+      "issue_id": "BAE1_R1.2_DIVERGENT_WITHIN_PERSON",
+      "manuscript": "BAE-D-26-09554 round 1",
+      "reviewer_concern": "'Divergent' conflates opposite rating changes (S1 up, S3 down) with the perceived-attention vs measured-gaze relation, which needs a within-person S3-gaze analysis.",
+      "action": "Fit S3 on within- and between-person Table/Window Share (controlling WWR x equipment); state explicitly whether 'divergent' refers to condition means.",
+      "evidence_file": "outputs/revision_runs/<run-id>/reviewer_r1_models/R08b_S3_gaze_within_between_CR2.csv; outputs/revision_runs/<run-id>/reviewer_r1_models/R08d_S3_gaze_repeated_measures_correlation.csv"
+    },
+    {
+      "issue_id": "BAE1_R1.3_AREA_BASIS_GEOMETRY",
+      "manuscript": "BAE-D-26-09554 round 1",
+      "reviewer_concern": "Pixel area, solid angle and time-in-view differ in a 360-degree scene; projection, initial direction and AOI area fractions are needed; separate window visibility from selection.",
+      "action": "Report pixel and spherical AOI areas, solid angle and azimuth per image (forward = panorama centre); refit enrichment under both bases; window-in-view time (head pose or labelled gaze-centred proxy).",
+      "evidence_file": "outputs/revision_runs/<run-id>/reviewer_r1_models/R11_R12_AOI_area_and_azimuth_by_image.csv; outputs/revision_runs/<run-id>/reviewer_r1_models/R13b_enrichment_WWR_posthoc_by_area_basis.csv; outputs/revision_runs/<run-id>/reviewer_r1_models/R14c_window_in_view_by_condition.csv"
+    },
+    {
+      "issue_id": "BAE1_R1.3_ZERO_WINDOW",
+      "manuscript": "BAE-D-26-09554 round 1",
+      "reviewer_concern": "Log Window Enrichment is undefined at zero window share; counts by condition, handling and model N are needed; distinguish the WWR75-WWR45 enrichment contrast from the stepwise share increase.",
+      "action": "Report zero-window trials by condition x round, their exclusion from enrichment models (no pseudoconstant) and every model N.",
+      "evidence_file": "outputs/revision_runs/<run-id>/reviewer_r1_evidence/R03a_zero_window_fixation_by_condition_round.csv; outputs/revision_runs/<run-id>/reviewer_r1_evidence/R03b_model_sample_sizes.csv"
+    },
+    {
+      "issue_id": "BAE1_R1.4_EQUIPMENT_MANIPULATION",
+      "manuscript": "BAE-D-26-09554 round 1",
+      "reviewer_concern": "Equipment was added as a bundle that may change floor space and circulation (relevant to S2); Feature Congestion does not identify the mechanism.",
+      "action": "Describe the result as the effect of the tested equipment arrangement; add a floor plan with tables, equipment, circulation and observer position.",
+      "evidence_file": "AUTHOR_INPUT_NEEDED: floor plan figure and revised wording"
+    },
+    {
+      "issue_id": "BAE1_R1.5_POST_HOC_THETA",
+      "manuscript": "BAE-D-26-09554 round 1",
+      "reviewer_concern": "The occipital theta result comes from the post hoc factor-level analysis; the onset trims share the same 488 trials; report absolute theta and total power contrasts.",
+      "action": "Label the result post hoc in the abstract; describe the trims as a robustness check on overlapping data; report C1-C0 for relative, absolute and total power with CI.",
+      "evidence_file": "outputs/revision_runs/<run-id>/reviewer_r1_evidence/R05b_occipital_theta_relative_absolute_total.csv; outputs/revision_runs/<run-id>/reviewer_r1_evidence/R04_total_power_derivation_QA.csv"
+    },
+    {
+      "issue_id": "BAE1_R1.6_RETENTION",
+      "manuscript": "BAE-D-26-09554 round 1",
+      "reviewer_concern": "Only 434/684 trials (46/57 participants) entered the eye analysis; tracking loss may be condition-dependent (e.g. turning to lateral windows).",
+      "action": "Report retention and exclusion reasons by condition x round, and model inclusion / valid-tracking ratio on condition and round.",
+      "evidence_file": "outputs/revision_runs/<run-id>/reviewer_r1_evidence/R06a_eye_retention_by_condition_round.csv; outputs/revision_runs/<run-id>/reviewer_r1_evidence/R06b_eye_exclusion_reasons_by_condition_round.csv; outputs/revision_runs/<run-id>/reviewer_r1_models/R06e_tracking_failure_tests.csv"
+    },
+    {
+      "issue_id": "BAE1_R1.6_REPEATED_S3",
+      "manuscript": "BAE-D-26-09554 round 1",
+      "reviewer_concern": "Repeated S3 administration may steer later gaze; presentation order and sequence counts are needed, plus first-round estimates with CI.",
+      "action": "Report the order of each sequence and participants per sequence per modality; first-round vs full contrasts with 95% CI for eye outcomes and S1-S5.",
+      "evidence_file": "outputs/revision_runs/<run-id>/reviewer_r1_evidence/R07_sequence_group_counts.csv; outputs/revision_runs/<run-id>/reviewer_r1_models/R10a_first_round_vs_full_contrasts.csv"
+    },
+    {
+      "issue_id": "BAE1_QUESTIONNAIRE_SAMPLE",
+      "manuscript": "BAE-D-26-09554 round 1",
+      "reviewer_concern": "Questionnaire results must match the manuscript sample (53 participants / 636 trials), not the older 42-person EEG-valid cohort.",
+      "action": "Re-derive the questionnaire sample and all questionnaire inference; reconcile every printed value.",
+      "evidence_file": "outputs/revision_runs/<run-id>/questionnaire_manuscript/Q09_manuscript_reconciliation.csv"
+    },
+    {
+      "issue_id": "BAE1_R2.1_ACRONYMS",
+      "manuscript": "BAE-D-26-09554 round 1",
+      "reviewer_concern": "WWR and AOI are not defined in the abstract.",
+      "action": "Define every acronym at first use.",
+      "evidence_file": "AUTHOR_INPUT_NEEDED: manuscript text"
+    },
+    {
+      "issue_id": "BAE1_R2.2_FIGURE_QUALITY",
+      "manuscript": "BAE-D-26-09554 round 1",
+      "reviewer_concern": "Graphical abstract quality is poor; Fig. 2 text too small.",
+      "action": "Re-export the graphical abstract and Fig. 2 at publication resolution.",
+      "evidence_file": "AUTHOR_INPUT_NEEDED: figures"
+    },
+    {
+      "issue_id": "BAE1_R2.3_PERFORMERS",
+      "manuscript": "BAE-D-26-09554 round 1",
+      "reviewer_concern": "'Performers' in the introduction is unclear.",
+      "action": "Replace with the intended term (e.g. players/users).",
+      "evidence_file": "AUTHOR_INPUT_NEEDED: manuscript text"
+    },
+    {
+      "issue_id": "BAE1_R2.4_RECRUITMENT",
+      "manuscript": "BAE-D-26-09554 round 1",
+      "reviewer_concern": "Recruitment and compensation are not described.",
+      "action": "Add recruitment route and compensation.",
+      "evidence_file": "AUTHOR_INPUT_NEEDED: study records"
+    },
+    {
+      "issue_id": "BAE1_R2.5_COMPLEXITY_LEVEL",
+      "manuscript": "BAE-D-26-09554 round 1",
+      "reviewer_concern": "How was the complexity level judged sufficiently different from the base case?",
+      "action": "Explain the design rationale and cite the Feature Congestion ordering (Table B.1) as a manipulation check, not as proof of a perceptual threshold.",
+      "evidence_file": "AUTHOR_INPUT_NEEDED: design rationale"
+    },
+    {
+      "issue_id": "BAE1_R2.6_EXERCISE_FREQUENCY",
+      "manuscript": "BAE-D-26-09554 round 1",
+      "reviewer_concern": "How does exercise frequency relate to WWR, visual complexity and scene interpretation?",
+      "action": "Summarise every exercise-frequency main and interaction term across questionnaire, eye and EEG with CI and q, plus group balance by sequence and sex.",
+      "evidence_file": "outputs/revision_runs/<run-id>/reviewer_r1_models/R15a_exercise_frequency_terms_across_modalities.csv; outputs/revision_runs/<run-id>/reviewer_r1_models/R15b_exercise_group_balance_by_sample.csv"
     }
   ]
 }

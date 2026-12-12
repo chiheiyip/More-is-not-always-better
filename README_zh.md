@@ -36,6 +36,8 @@ python scripts/run_teacher_analysis.py all-results `
 老师流程中的问卷部分使用 EEG 有效的 42 人/504 试次；返修阶段已由论文口径
 （53 人/636 试次）的 `scripts/run_reviewer_revision.py questionnaire-manuscript`
 取代，见 [`docs/REVIEWER_R1_REVISION.md`](docs/REVIEWER_R1_REVISION.md)。
+审稿人 1 的眼动/EEG 补充证据由同一脚本的 `r1-evidence` 与 `r1-models` 子命令生成：
+只读取已封存的输出，写入新目录，不改动已有阶段及其复用指纹。
 眼动主分析仍使用独立 QC 得到的 A 人样本。
 各阶段正式叙述报告采用 Markdown，机器可读表、图片、日志和代码副本
 仍按老师清单交付。
