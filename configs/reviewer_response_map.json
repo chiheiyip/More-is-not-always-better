@@ -152,8 +152,8 @@
       "issue_id": "BAE1_R2.6_EXERCISE_FREQUENCY",
       "manuscript": "BAE-D-26-09554 round 1",
       "reviewer_concern": "How does exercise frequency relate to WWR, visual complexity and scene interpretation?",
-      "action": "Summarise every exercise-frequency main and interaction term across questionnaire, eye and EEG with CI and q, plus group balance by sequence and sex.",
-      "evidence_file": "outputs/revision_runs/<run-id>/reviewer_r1_models/R15a_exercise_frequency_terms_across_modalities.csv; outputs/revision_runs/<run-id>/reviewer_r1_models/R15b_exercise_group_balance_by_sample.csv"
+      "action": "Summarise every ExperienceGroup term (Q1.4 table-tennis participation frequency, the manuscript's exercise-frequency group; Q1.5 is not used) across questionnaire, eye and EEG with CI and q, plus group balance by sequence and sex and cross-modality consistency.",
+      "evidence_file": "outputs/revision_runs/<run-id>/reviewer_r1_models/R15a_ExperienceGroup_Q1_4_terms_across_modalities.csv; outputs/revision_runs/<run-id>/reviewer_r1_models/R15b_ExperienceGroup_Q1_4_balance_by_sample.csv; outputs/revision_runs/<run-id>/reviewer_r1_models/R15c_ExperienceGroup_Q1_4_cross_modality_consistency.csv"
     }
   ]
 }

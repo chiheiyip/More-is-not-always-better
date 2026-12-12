@@ -46,6 +46,7 @@ from paper_analysis.teacher.state import (
 )
 from paper_analysis.utils.io import is_truthy, read_table
 
+from .experience import add_experience_level
 from .response_validity import screen_responses
 from .sample_reconstruction import IPQ_ITEMS, ROUND_ITEMS, SCENE_ITEMS, reconstruct_exclusions
 from .targets import reconcile, targets_from_config
@@ -132,6 +133,13 @@ def prepare_inputs(config: dict[str, Any]) -> dict[str, Any]:
     if unregistered:
         raise StageBlockedError("Questionnaire respondents missing from the participant registry: "
                                 + ", ".join(unregistered[:10]))
+    # ExperienceGroup is the Q1.4 2/2 split (the manuscript's "exercise-frequency group"); recover the
+    # four Q1.4 answers for Table A.1 and check they collapse to the registered group.
+    participants = add_experience_level(participants)
+    disagree = participants.loc[~participants["ExperienceLevelAgreesWithGroup"], "participant_id"].tolist()
+    if disagree:
+        raise StageBlockedError("Registered ExperienceGroup disagrees with the Q1.4 answer for: "
+                                + ", ".join(disagree[:10]))
 
     trials = read_table(config["trial_order_mapping"])
     trials = trials.rename(columns={"participant_id": "Participant", "scene_id": "GlobalTrialOrder"})
@@ -222,7 +230,7 @@ def build_descriptives(formal: pd.DataFrame, participants: pd.DataFrame) -> dict
     table1 = pd.DataFrame(rows)
 
     people = participants.loc[participants["participant_id"].isin(formal["participant_id"])]
-    experience = (people.groupby(["ExperienceRaw", "ExperienceGroup"], dropna=False).size()
+    experience = (people.groupby(["ExperienceLevel", "ExperienceRaw", "ExperienceGroup"], dropna=False).size()
                   .rename("Participants").reset_index())
     counts = []
     for column in ("Gender", "ExperienceGroup", "OrderGroup"):
@@ -270,6 +278,8 @@ def descriptive_keys(formal: pd.DataFrame, tables: dict[str, pd.DataFrame]) -> d
             keys[f"Sample|GenderxExperienceGroup|{gender}|{group}"] = float(crosstab.at[gender, group])
     for _, row in tables["experience"].iterrows():
         keys[f"Sample|ExperienceRaw|{row['ExperienceRaw']}"] = float(row["Participants"])
+    for level, count in tables["experience"].groupby("ExperienceLevel")["Participants"].sum().items():
+        keys[f"Sample|ExperienceLevel|{level}"] = float(count)
     return keys
 
 

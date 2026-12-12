@@ -57,7 +57,14 @@
           "Female|Low": "N",
           "Female|High": "N"
         },
-        "_experience_raw": "optional: {\"<raw label exactly as in the registry>\": \"N\"}"
+        "_experience_raw": "optional: {\"<raw label exactly as in the registry>\": \"N\"}",
+        "experience_level": {
+          "never_or_rarely": "N",
+          "occasionally": "N",
+          "sometimes": "N",
+          "often": "N"
+        },
+        "_experience_level": "Table A.1: the four Q1.4 table-tennis participation-frequency answers behind ExperienceGroup (the manuscript's exercise-frequency group). Not Q1.5."
       },
       "descriptives": {
         "S1": {

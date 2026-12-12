@@ -216,3 +216,41 @@ def test_r_inference_produces_reconcilable_keys(tmp_path, monkeypatch):
     assert len(complexity) == 5 and (complexity["p.value.holm"] >= complexity["p.value"]).all()
     reconciliation = pd.read_csv(tmp_path / "out" / "Q09_manuscript_reconciliation.csv", encoding="utf-8-sig")
     assert reconciliation["Status"].item() in {"match", "mismatch"}
+
+
+def test_q1_4_answers_map_to_four_levels_and_the_registered_group():
+    from paper_analysis.revision.experience import GROUP_OF_LEVEL, experience_level
+
+    answers = {"从不或极少（每月<1次）": "never_or_rarely", "几乎不": "never_or_rarely",
+               "偶尔（每月1-2次）": "occasionally", "有时（每月3-4次）": "sometimes",
+               "经常（每月≥5次）": "often", "Never or rarely": "never_or_rarely", "Often": "often",
+               "": "unclassified"}
+    assert {answer: experience_level(answer) for answer in answers} == answers
+    assert [GROUP_OF_LEVEL[level] for level in ("never_or_rarely", "occasionally", "sometimes", "often")] == \
+        ["Low", "Low", "High", "High"]
+
+
+def test_table_a1_levels_are_reconciled_and_constrain_reconstruction(tmp_path):
+    _synthetic_sources(tmp_path)
+    prepared = stage.prepare_inputs(_config(tmp_path, {}))
+    long, participants = prepared["prepared"], prepared["participants"]
+    assert participants["ExperienceLevel"].ne("unclassified").all()
+    excluded = {"被试03", "被试08"}
+    people = participants.loc[~participants["participant_id"].isin(excluded)]
+    levels = people["ExperienceLevel"].value_counts().astype(str).to_dict()
+    manuscript = {"sample": {"participants": "10", "experience_level": levels},
+                  "descriptives": _reported(long.loc[~long["participant_id"].isin(excluded)])}
+    candidates, _ = reconstruct_exclusions(long, participants, manuscript)
+    found = [set(text.split("; ")) for text in candidates["ExcludedParticipants"]]
+    assert excluded in found
+    targets = {t.key for t in targets_from_config(manuscript)}
+    assert {f"Sample|ExperienceLevel|{level}" for level in levels} <= targets
+
+
+def test_registry_group_that_is_not_the_q1_4_split_blocks(tmp_path):
+    _synthetic_sources(tmp_path)
+    registry = pd.read_csv(tmp_path / "registry.csv", encoding="utf-8-sig")
+    registry.loc[0, "ExperienceGroup"] = "High" if registry.loc[0, "ExperienceGroup"] == "Low" else "Low"
+    registry.to_csv(tmp_path / "registry.csv", index=False, encoding="utf-8-sig")
+    with pytest.raises(StageBlockedError, match="disagrees with the Q1.4 answer"):
+        stage.prepare_inputs(_config(tmp_path, {}))

@@ -64,7 +64,8 @@ def targets_from_config(manuscript: dict[str, Any]) -> list[Target]:
         if name in sample:
             targets.append(parse_target(f"Sample|{name}", sample[name], exact=True, source="sample"))
     for group_name, key in (("gender", "Gender"), ("experience_group", "ExperienceGroup"),
-                            ("experience_raw", "ExperienceRaw"), ("order_group", "OrderGroup")):
+                            ("experience_raw", "ExperienceRaw"), ("experience_level", "ExperienceLevel"),
+                            ("order_group", "OrderGroup")):
         for level, value in sample.get(group_name, {}).items():
             targets.append(parse_target(f"Sample|{key}|{level}", value, exact=True, source="sample"))
     for cell, value in sample.get("gender_by_experience_group", {}).items():

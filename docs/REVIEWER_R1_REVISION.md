@@ -13,6 +13,29 @@ Fixed study facts recorded for this revision:
 - Scene start orientation was the same across the six panoramas (verified
   numerically by the AOI-azimuth table in batch 2).
 
+### Terminology: "exercise frequency" in the manuscript = `ExperienceGroup` (Q1.4)
+
+Every model in this repository and in the manuscript groups participants by
+`ExperienceGroup`, which the repository Q1.4 rule derives from the
+table-tennis participation-frequency item: "never or rarely" and "occasionally"
+→ Low, "sometimes" and "often" → High. The manuscript calls this factor the
+**exercise-frequency group** (Section 2.2, Table A.1; 30 Low / 23 High). The
+README's "Q1.5 exercise frequency" is a different questionnaire item. It
+enters no model, and none of the revision stages read it. When answering
+Reviewer 2's exercise-frequency question, refer to the Q1.4 factor and keep
+the manuscript wording consistent. Three checks guard the link:
+
+- Batch 0 reads each participant's Q1.4 answer as one of four levels
+  (`never_or_rarely`, `occasionally`, `sometimes`, `often`). It stops if the
+  registered `ExperienceGroup` is not the 2/2 split of that answer. The
+  registry keeps an explicit `ExperienceGroup` column as given, so a group
+  built from another item would otherwise go unnoticed.
+- Batch 0 reconciles the four levels with Table A.1 (`Sample|ExperienceLevel|…`;
+  set `sample.experience_level` in the config, e.g. 9 / 21 / 15 / 8) and uses
+  them as an extra constraint in the exclusion reconstruction.
+- Batch 2 stops if any participant's group differs between the eye, EEG and
+  questionnaire samples (R15c).
+
 ## Batch 0 — questionnaire analysis aligned with the manuscript
 
 The manuscript reports S1–S5 for 53 participants / 636 trials after
@@ -37,13 +60,13 @@ changed to obtain a match.
 | `Q04a`–`Q04f` | Table 1, Table A.1, sex/group/sequence counts (R1-6), sex × group, Fig. B.1/B.2 profiles, condition cells |
 | `Q05a`–`Q05e` | LMM diagnostics, fixed effects, omnibus tests, EMMs (incl. rounds, Fig. B.3), contrasts with 95% CI and Holm families |
 | `Q06a`–`Q06e` | CR2 fixed effects and CR2/HTZ marginal contrasts, participant-cluster bootstrap (5,000), cumulative-link mixed models |
-| `Q07a`–`Q07c` | WWR × exercise-frequency post hoc, gender-sensitivity models, Fisher exact test |
+| `Q07a`–`Q07c` | WWR × ExperienceGroup (Q1.4; manuscript "exercise frequency") post hoc, gender-sensitivity models, Fisher exact test |
 | `Q08a`–`Q08b` | Round/position/sequence/gender terms with Holm; conditional round-interaction models |
 | `Q09_manuscript_reconciliation.csv` | Manuscript value, computed value, tolerance, match/mismatch |
 | `Q10_registry_eeg_valid_check.csv` | Whether the registry EEG-valid flag still reflects the pre-No-HF cohort |
 
 Holm families follow the manuscript text: the three WWR pairwise contrasts
-within each outcome; the C0−C1, exercise-group and temporal terms across S1–S5.
+within each outcome; the C0−C1, ExperienceGroup (Q1.4) and temporal terms across S1–S5.
 The all-15 WWR family is reported alongside for transparency.
 
 ### Running locally
@@ -120,7 +143,7 @@ check fails, the contrast tables are renamed `WITHHELD_*` and the stage stops.
 | `R11_R12_*`, `R12b` | R1-3 projection, direction, area | Per image and AOI: pixel share, cos-latitude spherical share, solid angle, centroid azimuth / elevation, azimuth extent, share inside the forward field at onset, nearest angle from forward; consistency of the table position across images |
 | `R13*` | R1-3 area basis | Which basis the sealed enrichment used (checked against the sealed areas); family B models and the sealed WWR post hoc under both bases |
 | `R14a`–`R14c` | R1-3 window visible vs selected | Scan of raw headers for head-pose columns; window-in-view time, the share of that time spent fixating the window, and the visible window fraction by condition |
-| `R15a`–`R15b` | R2 exercise frequency | Every exercise-frequency term across eye, EEG and questionnaire outputs with CI and q; exercise group × sequence / sex counts per sample |
+| `R15a`–`R15c` | R2 exercise frequency (= `ExperienceGroup`, Q1.4) | Every `ExperienceGroup` main and interaction term across eye, EEG and questionnaire outputs with CI and q; group × sequence / sex counts per sample; per-participant consistency of the group across modalities (stops on conflict). Q1.5 is not used |
 
 Geometry convention: azimuth 0 is the panorama centre, which is the
 participant's forward direction at onset; positive azimuth is to the right.

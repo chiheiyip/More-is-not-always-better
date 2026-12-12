@@ -26,7 +26,10 @@ packaging; locked R code owns LMM/GLMM/ordered-beta mixed models, CR2,
 The only High/Low experience classification in formal models is
 `ExperienceGroup`, derived from the repository-standard Q1.4 two-by-two rule;
 Q1.5 exercise frequency is retained only as questionnaire source data and is
-not a model grouping variable.
+not a model grouping variable. Note the naming: the manuscript calls the Q1.4
+`ExperienceGroup` the "exercise-frequency group" (Q1.4 asks how often the
+participant plays table tennis), so "exercise frequency" in the manuscript means
+Q1.4, not Q1.5.
 
 ```powershell
 Copy-Item configs/teacher_analysis.example.json configs/teacher_analysis.local.json

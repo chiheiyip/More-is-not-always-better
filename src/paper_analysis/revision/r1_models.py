@@ -10,7 +10,12 @@ R11     AOI area per image: pixel share, cos-latitude spherical share, solid ang
 R12     AOI azimuth / elevation relative to the forward direction at onset
 R13     family B enrichment models under both area bases
 R14     window-in-view time: head orientation if configured, else gaze-centred proxy
-R15     exercise-frequency terms across modalities and sample balance
+R15     ExperienceGroup (Q1.4) terms across modalities, sample balance and cross-modality consistency
+
+Grouping variable: every model uses ExperienceGroup, the repository Q1.4 rule (table-tennis
+participation frequency; never/rarely + occasionally = Low, sometimes + often = High). The
+manuscript calls this the "exercise-frequency group" (Section 2.2, Table A.1). It is NOT the
+Q1.5 item that the README calls exercise frequency; Q1.5 enters no model and is not read here.
 
 Azimuth convention: the panorama's horizontal centre is the participant's
 forward direction at scene onset (0 deg); positive azimuth is to the right
@@ -435,7 +440,13 @@ def window_in_view(events: pd.DataFrame, trial_level: pd.DataFrame, trial_aoi: p
 
 
 # --------------------------------------------------------------------------- R15
-def exercise_frequency(files: dict[str, Path], trial_level: pd.DataFrame, questionnaire: pd.DataFrame) -> dict[str, pd.DataFrame]:
+GROUPING_VARIABLE = ("ExperienceGroup (Q1.4 table-tennis participation frequency, 2/2 split; "
+                     "manuscript 'exercise-frequency group'; not Q1.5)")
+
+
+def experience_group_terms(files: dict[str, Path], trial_level: pd.DataFrame,
+                           questionnaire: pd.DataFrame) -> dict[str, pd.DataFrame]:
+    """R15: every ExperienceGroup (Q1.4) term in the sealed models, balance and consistency."""
     rows = []
     cr2 = pd.read_csv(files["cr2"])
     from scipy.stats import t
@@ -462,6 +473,7 @@ def exercise_frequency(files: dict[str, Path], trial_level: pd.DataFrame, questi
                          "Outcome": r.get("outcome"), "Term": r[term_col], "Statistic": r.get("F.ratio"),
                          "df1": r.get("df1"), "df2": r.get("df2"), "p": r.get("p.value")})
     terms = pd.DataFrame(rows)
+    terms.insert(0, "GroupingVariable", GROUPING_VARIABLE)
     balance = []
     samples = {"eye_primary": trial_level.loc[trial_level["IncludedPrimary"].map(is_truthy)],
                "questionnaire": questionnaire}
@@ -475,9 +487,21 @@ def exercise_frequency(files: dict[str, Path], trial_level: pd.DataFrame, questi
             table = pd.crosstab(people["ExperienceGroup"], people[factor])
             for group, line in table.iterrows():
                 for level, count in line.items():
-                    balance.append({"Sample": name, "Factor": factor, "ExperienceGroup": group,
-                                    "Level": level, "Participants": int(count)})
-    return {"terms": terms, "balance": pd.DataFrame(balance)}
+                    balance.append({"GroupingVariable": GROUPING_VARIABLE, "Sample": name, "Factor": factor,
+                                    "ExperienceGroup": group, "Level": level, "Participants": int(count)})
+    # All modalities must carry the same Q1.4 group for the same person.
+    groups = pd.concat([_canonical(frame)[["Participant", "ExperienceGroup"]].drop_duplicates().assign(Sample=name)
+                        for name, frame in samples.items() if "ExperienceGroup" in frame], ignore_index=True)
+    wide = groups.pivot_table(index="Participant", columns="Sample", values="ExperienceGroup", aggfunc="first")
+    distinct = groups.groupby("Participant")["ExperienceGroup"].nunique()
+    consistency = wide.reset_index().assign(
+        GroupsSeen=lambda f: f["Participant"].map(distinct),
+        Status=lambda f: np.where(f["GroupsSeen"].le(1), "consistent", "CONFLICT"))
+    conflicts = consistency.loc[consistency["Status"].eq("CONFLICT"), "Participant"].tolist()
+    if conflicts:
+        raise StageBlockedError(f"ExperienceGroup differs between modality samples for {len(conflicts)} "
+                                f"participant(s); all models must use the same Q1.4 grouping (R15c)")
+    return {"terms": terms, "balance": pd.DataFrame(balance), "consistency": consistency}
 
 
 # --------------------------------------------------------------------------- R verification
@@ -554,10 +578,11 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *, r_
            outdir / "R14c_window_in_view_by_condition.csv")
     summary["window_in_view_method"] = method
 
-    # Exercise frequency (R15)
-    exercise = exercise_frequency(files, trial_level, questionnaire)
-    _write(exercise["terms"], outdir / "R15a_exercise_frequency_terms_across_modalities.csv")
-    _write(exercise["balance"], outdir / "R15b_exercise_group_balance_by_sample.csv")
+    # ExperienceGroup / Q1.4 (R15; the manuscript's "exercise-frequency group")
+    experience = experience_group_terms(files, trial_level, questionnaire)
+    _write(experience["terms"], outdir / "R15a_ExperienceGroup_Q1_4_terms_across_modalities.csv")
+    _write(experience["balance"], outdir / "R15b_ExperienceGroup_Q1_4_balance_by_sample.csv")
+    _write(experience["consistency"], outdir / "R15c_ExperienceGroup_Q1_4_cross_modality_consistency.csv")
 
     # Inputs for the R models
     s3_input, rmcorr = within_s3_input(trial_level, questionnaire)

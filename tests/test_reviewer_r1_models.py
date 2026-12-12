@@ -189,9 +189,22 @@ def test_python_tables(tmp_path):
     area = pd.read_csv(out / "R13_input_enrichment_by_area_basis.csv", encoding="utf-8-sig")
     shift = (area["LogWindowEnrichment__pixel"] - area["LogWindowEnrichment__spherical"]).dropna()
     assert (shift > 0).all()            # pixel share is smaller for equatorial windows -> higher enrichment
-    exercise = pd.read_csv(out / "R15a_exercise_frequency_terms_across_modalities.csv", encoding="utf-8-sig")
-    assert exercise["Term"].tolist() == ["ExperienceGroupLow"]
-    assert exercise["CI_low"].item() < 0.01 < exercise["CI_high"].item()
+    experience = pd.read_csv(out / "R15a_ExperienceGroup_Q1_4_terms_across_modalities.csv", encoding="utf-8-sig")
+    assert experience["Term"].tolist() == ["ExperienceGroupLow"]
+    assert experience["GroupingVariable"].str.contains("Q1.4").all()
+    assert experience["CI_low"].item() < 0.01 < experience["CI_high"].item()
+    consistency = pd.read_csv(out / "R15c_ExperienceGroup_Q1_4_cross_modality_consistency.csv", encoding="utf-8-sig")
+    assert consistency["Status"].eq("consistent").all()
+
+
+def test_experience_group_conflict_between_modalities_blocks(tmp_path):
+    config = stage.load_config(_sources(tmp_path, participants=6))
+    path = Path(config["questionnaire_manuscript_dir"]) / "Q05_model_input.csv"
+    frame = pd.read_csv(path, encoding="utf-8-sig")
+    frame.loc[frame["Participant"].eq("P00"), "ExperienceGroup"] = "Low"   # P00 is High in the eye data
+    frame.to_csv(path, index=False, encoding="utf-8-sig")
+    with pytest.raises(StageBlockedError, match="same Q1.4 grouping"):
+        stage.run(config, tmp_path / "out", REPO, r_required=False)
 
 
 def test_head_orientation_path(tmp_path):

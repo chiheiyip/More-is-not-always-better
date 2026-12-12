@@ -94,7 +94,8 @@ def reconstruct_exclusions(
     values = participant_values(long)
     count_checks: list[tuple[np.ndarray, float]] = []
     for config_key, column in (("gender", "Gender"), ("experience_group", "ExperienceGroup"),
-                               ("experience_raw", "ExperienceRaw"), ("order_group", "OrderGroup")):
+                               ("experience_raw", "ExperienceRaw"), ("experience_level", "ExperienceLevel"),
+                               ("order_group", "OrderGroup")):
         for level, reported in sample.get(config_key, {}).items():
             if column not in info:
                 raise ValueError(f"Participant table lacks {column} required by sample targets")
