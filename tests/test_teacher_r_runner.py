@@ -25,7 +25,7 @@ def test_unicode_inputs_and_optional_files_are_exactly_staged(tmp_path, monkeypa
     extra = tmp_path / "补充.csv"
     extra.write_bytes(b"optional,exact\n1,2\n")
     output = tmp_path / "输出"
-    def run(command, *, cwd, stdout, stderr, check):
+    def run(command, *, cwd, stdout, stderr, check, env=None):
         assert command[1:] == ["analysis.R", "input_0.csv", "out", "5000", "input_3.csv", ""]
         assert (cwd / "input_0.csv").read_bytes() == source.read_bytes()
         assert (cwd / "input_3.csv").read_bytes() == extra.read_bytes()
