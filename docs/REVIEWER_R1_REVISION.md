@@ -185,7 +185,16 @@ against the sealed coefficients (`R10d_R13e_refit_reproduction_check.csv`: the e
 LMMs vs `12_CR2_robust_results.csv`, the first-round fits vs
 `14_block1_sensitivity_models.csv`, family B on the sealed area basis vs
 `10_familyB_primary_models.csv`, the questionnaire vs batch 0 `Q05b`). If any
-check fails, the contrast tables are renamed `WITHHELD_*` and the stage stops.
+check fails, the contrast tables are renamed `WITHHELD_*` and the stage stops;
+the error names the check, outcome and term of each failure.
+
+A sealed model recorded as `fit_failed` (a row without a term) is not treated as
+a broken table. If the refit also produced no coefficients for that outcome, the
+check row reads `fit_failed_in_both` and passes: neither run reports estimates
+there, and the refit failure stays visible in the diagnostics (pipeline flag
+`CHECK_MODEL_DIAGNOSTICS`). If the refit succeeded where the sealed fit failed, the
+row reads `sealed_fit_failed`, shows the sealed error message, and the stage stops,
+because that refit has nothing to be verified against.
 
 | Output | Reviewer point | Content |
 |---|---|---|
@@ -201,6 +210,9 @@ check fails, the contrast tables are renamed `WITHHELD_*` and the stage stops.
 
 - R01e compares absolute fixation seconds for table, window and scene remainder
   within each equipment condition. The 18 pairwise contrasts share a Holm family.
+  The models are ML fits, like the sealed eye models; with Kenward–Roger df,
+  emmeans takes the standard errors from a REML refit, exactly as in the sealed
+  eye post hoc. The `estimation` and `inference` columns record this per row.
 - R03c models zero window fixation as a binary outcome with a participant random
   intercept. Empty event cells, singularity or convergence warnings flag all
   coefficients for withholding. Inspect R10f before any interpretation.

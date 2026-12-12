@@ -149,7 +149,7 @@ def run_all(config: dict, outdir: Path, repo: Path, *, needs_r=True, resume=Fals
         warnings.append("CHECK_MODEL_DIAGNOSTICS")
     if needs_r and q.get("bootstrap_failed_draws", 0):
         warnings.append("CHECK_BOOTSTRAP_FAILURES")
-    if q.get("bootstrap_iterations", 0) < 5000:
+    if needs_r and q.get("bootstrap_iterations", 0) < 5000:
         warnings.append("BOOTSTRAP_BELOW_5000")
     if any(set(s.get("reconciliation", {})) != {"match"} for s in (q, e)):
         warnings.append("CHECK_MANUSCRIPT_RECONCILIATION")

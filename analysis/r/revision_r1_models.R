@@ -154,7 +154,11 @@ if (task == "within_s3") {
   seconds <- list(); diagnostics <- list(); interactions <- list()
   for (outcome in c("Table_s", "Window_s", "SceneRemainder_s")) {
     form <- as.formula(paste0(outcome, " ~ ", registered_rhs, " + (1|Participant)"))
-    # Kenward-Roger refits the ML model with REML. Keep the data symbol in scope for update().
+    # ML fit, as in the sealed eye models (eye_stage2 / fit_lmer_or_record), so these
+    # exploratory estimates are on the same footing as the primary eye results. With
+    # lmer.df = "kenward-roger", emmeans (pbkrtest) takes the SE from a REML refit and
+    # computes KR df: the same ML-estimate / REML-KR-inference pairing as the sealed
+    # eye post hoc. Recorded per row below. Keep data = input in scope for that refit.
     fit <- tryCatch(lme4::lmer(form, data = input, REML = FALSE), error = function(e) e)
     diagnostics[[outcome]] <- diagnostic(fit, outcome, "fixation_seconds")
     if (inherits(fit, "error")) next
@@ -162,6 +166,10 @@ if (task == "within_s3") {
     pairs <- as.data.frame(summary(emmeans::contrast(grid, method = wwr_pairs, adjust = "none"),
                                    infer = c(TRUE, TRUE)))
     pairs$outcome <- outcome
+    pairs$estimation <- "ML (as sealed eye models)"
+    pairs$inference <- paste0("emmeans lmer.df = ", emmeans::get_emm_option("lmer.df"),
+                              if (identical(emmeans::get_emm_option("lmer.df"), "kenward-roger"))
+                                " (SE from REML refit)" else "")
     seconds[[outcome]] <- pairs
   }
   secs <- bind_rows_fill(seconds)

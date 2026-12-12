@@ -41,6 +41,49 @@ def test_bad_refits_withhold_contrasts(tmp_path, problem):
     assert (tmp_path / "WITHHELD_contrast.csv").exists()
 
 
+def _sealed_with_failure(outcome="B"):
+    fitted = pd.DataFrame({"outcome": ["A", "A"], "term": ["x", "y"], "estimate": [0.1, 0.2],
+                           "status": "fit"})
+    failure = pd.DataFrame([{"outcome": outcome, "model": "Sensitivity_Block1", "status": "fit_failed",
+                             "diagnostic": "Downdated VtV is not positive definite"}])
+    return fitted, pd.concat([fitted, failure], ignore_index=True)
+
+
+def test_sealed_fit_failure_reproduced_by_refit_passes():
+    refit, sealed = _sealed_with_failure()
+    result = compare_coefficients(refit, sealed, 1e-6, "Block1", ["A", "B"])
+    row = result.loc[result["outcome"].eq("B")].iloc[0]
+    assert row["status"] == "fit_failed_in_both"
+    assert "positive definite" in row["sealed_diagnostic"]
+    assert set(result["status"]) == {"reproduced", "fit_failed_in_both"}
+    require_reproduction(result, Path("."), [])
+    # A refit failure row is the same as no coefficients for that outcome.
+    refit_failure = pd.DataFrame([{"outcome": "B", "status": "fit_failed", "diagnostic": "x"}])
+    again = compare_coefficients(pd.concat([refit, refit_failure]), sealed, 1e-6, "Block1", ["A", "B"])
+    assert set(again["status"]) == {"reproduced", "fit_failed_in_both"}
+
+
+def test_sealed_fit_failure_with_successful_refit_is_named(tmp_path):
+    refit, sealed = _sealed_with_failure()
+    refit = pd.concat([refit, pd.DataFrame({"outcome": ["B"], "term": ["x"], "estimate": [0.3]})])
+    result = compare_coefficients(refit, sealed, 1e-6, "eye first round vs sealed Block1", ["A", "B"])
+    assert result.loc[result["outcome"].eq("B"), "status"].tolist() == ["sealed_fit_failed"]
+    assert "missing_in_sealed" not in set(result["status"])
+    with pytest.raises(StageBlockedError) as error:
+        require_reproduction(result, tmp_path, [])
+    message = str(error.value)
+    assert "eye first round vs sealed Block1 / B: sealed_fit_failed" in message
+    assert "positive definite" in message and "cannot be verified" in message
+
+
+def test_failure_message_names_the_term():
+    refit = pd.DataFrame({"outcome": ["A"], "term": ["WWR45"], "estimate": [0.5]})
+    sealed = refit.assign(estimate=0.4)
+    result = compare_coefficients(refit, sealed, 1e-6, "family B", ["A"])
+    with pytest.raises(StageBlockedError, match="family B / A / WWR45: NOT_REPRODUCED"):
+        require_reproduction(result, Path("."), [])
+
+
 def test_wwr_family_is_explicit_and_not_selected_by_results():
     assert wwr_family({}) == "within_outcome"
     for name in ("within_outcome", "same_contrast_across_outcomes", "all15"):
@@ -154,6 +197,7 @@ def test_combined_run_wires_dependencies_and_resumes(tmp_path, monkeypatch):
     result = pipeline.run_all(config, output, repo, needs_r=False)
     assert "AUTHOR_CONFIRMATION_REQUIRED" in result["limitations"]
     assert "R_SKIPPED" in result["limitations"]
+    assert "BOOTSTRAP_BELOW_5000" not in result["limitations"]  # no bootstrap is run without R
     assert result == pipeline.run_all(config, output, repo, needs_r=False, resume=True)
     assert calls == list(pipeline.STAGES)
     cfg.write_text("{}", encoding="utf-8")
