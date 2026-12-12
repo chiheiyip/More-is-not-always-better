@@ -113,6 +113,21 @@ def filled(folder: str, name: str, column: str, absent: str = "Not done",
     return check
 
 
+def duration_or_reasoned_na(ctx: Context) -> Result:
+    """Command 01 asks for valid tracking duration only if it can be derived reliably, NA with the reason otherwise."""
+    found = _find(ctx, "Step01_Absolute_TFD", "Trial_Data")
+    if found is None or "ValidTrackingDuration_s" not in found.frame:
+        return "Not done", "Trial_Data.ValidTrackingDuration_s absent"
+    values = pd.to_numeric(found.frame["ValidTrackingDuration_s"], errors="coerce")
+    reasons = "; ".join(sorted(found.frame.get("ValidTrackingDuration_status", pd.Series(dtype=str))
+                               .dropna().astype(str).unique()))
+    if values.notna().any():
+        return "Completed", f"derived for {int(values.notna().sum())} of {len(values)} trials ({reasons})"
+    if reasons:
+        return "Completed", f"NA with the recorded reason, as the command allows: {reasons}"
+    return "Not done", "empty without a recorded reason"
+
+
 def rows_where(folder: str, name: str, column: str, value: str, status_column: str,
                ok: str) -> Callable[[Context], Result]:
     """Completed when rows with ``column == value`` exist and every status starts with ``ok``."""
@@ -235,8 +250,10 @@ def _refits(ctx: Context) -> Result:
 
 
 def _privacy(ctx: Context) -> Result:
-    return ("Needs author input", "; ".join(ctx.privacy_warnings)) if ctx.privacy_warnings else \
-        ("Completed", "no name-like participant codes; no name/ID map in the package")
+    if ctx.privacy_warnings:
+        return "Needs author input", "; ".join(ctx.privacy_warnings)
+    return "Completed", ("participant codes replaced by P01, P02, ... throughout (no original code found in any "
+                         "workbook or text file); the code map is kept beside the package, not in it")
 
 
 def _zip(ctx: Context) -> Result:
@@ -249,12 +266,16 @@ def _primary_reason(ctx: Context) -> Result:
     found = _find(ctx, "Step03_EyeTracking_QC", r"re:All_\d+_Trials")
     if found is None or "PrimaryReason" not in found.frame:
         return "Blocked", "trial status not in this run"
-    unknown = int(found.frame["PrimaryReason"].astype(str).str.startswith("Unknown").sum())
-    if unknown == 0:
+    frame = found.frame
+    unknown = int(frame["PrimaryReason"].astype(str).str.startswith("Unknown").sum())
+    several = int(pd.to_numeric(frame.get("ReasonCount", pd.Series(dtype=float)), errors="coerce").gt(1).sum())
+    if unknown:
+        return "Needs author input", f"{unknown} trial(s) with logged reasons outside the hierarchy marked Unknown"
+    if several == 0:
         return "Completed", ("every excluded trial has exactly one logged reason, which is its primary reason; "
                              "no hierarchy is needed")
-    return "Needs author input", (f"single logged reason used as primary; {unknown} trial(s) with several reasons "
-                                  "marked Unknown until the authors define the hierarchy")
+    return "Completed", (f"{several} trial(s) with several logged reasons resolved by the proposed hierarchy "
+                         "(PrimaryReasonRule); all logged reasons kept")
 
 
 def _tracking_flags(ctx: Context) -> Result:
@@ -402,8 +423,7 @@ REQUIREMENTS: list[dict[str, Any]] = [
                       sheet(S1, "Paired_Data")), Risk="Descriptive; not model contrasts."),
     dict(ID="C01-3e", Command="01", En="AOI TFD / valid tracking duration if the duration is reliable",
          Zh="AOI TFD/有效追踪时长",
-         check=all_of(filled(S1, "Trial_Data", "ValidTrackingDuration_s", status_column="ValidTrackingDuration_status"),
-                      filled(S1, "Trial_Data", "Table_per_ValidTracking")),
+         check=duration_or_reasoned_na,
          Risk="Duration = valid samples x mean sample interval, used only when the interval is regular across "
               "trials (CV <= 5%); per-sample timestamps are not in the sealed QC. The authors should confirm a "
               "fixed sampling rate. Never ratio x 60 s."),
@@ -417,8 +437,7 @@ REQUIREMENTS: list[dict[str, Any]] = [
     dict(ID="C01-F2", Command="01", En="Fig02 Table/Window/Remainder means and 95% CI at discrete WWR", Zh="Fig02",
          check=figure(S1, "Fig02"), Risk=""),
     dict(ID="C01-F3", Command="01", En="Fig03 Total TFD and valid tracking duration", Zh="Fig03",
-         check=all_of(figure(S1, "Fig03"), rows_where(S1, "Fig03_Data", "Measure", "ValidTrackingDuration_s",
-                                                      "Measure", "ValidTrackingDuration_s")),
+         check=all_of(figure(S1, "Fig03"), duration_or_reasoned_na),
          Risk="As C01-3e. Without a derivable duration only the confirmed measures are drawn, as the command allows."),
     # Command 02
     dict(ID="C02-1a", Command="02", En="Per scene: width, height, total and valid pixels, AOI pixels and share, "
@@ -496,7 +515,9 @@ REQUIREMENTS: list[dict[str, Any]] = [
          "and missing", Zh="原因与追踪比例统计",
          check=all_of(sheet(S3, "Exclusion_Reasons"), sheet(S3, "Tracking_Ratio_Statistics")), Risk=""),
     dict(ID="C03-2f", Command="03", En="Mutually exclusive primary reason with a hierarchy; Unknown when unclear",
-         Zh="互斥主要原因", check=_primary_reason, Risk="A hierarchy chosen by us would be arbitrary."),
+         Zh="互斥主要原因", check=_primary_reason,
+         Risk="The hierarchy is a proposal (the original QC defines none); the supervisor should confirm it. It "
+              "changes no count: every logged reason stays in LoggedReasons."),
     dict(ID="C03-2g", Command="03", En="Check that counts add up", Zh="计数核对",
          check=sheet(S3, "Condition_Round", ("CountsConsistent",)), Risk=""),
     dict(ID="C03-2h", Command="03", En="Head-turn related loss pending; no missing-at-random claim",

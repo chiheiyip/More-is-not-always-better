@@ -557,6 +557,23 @@ QC_RULE = pd.DataFrame([
 ])
 
 
+PRIMARY_REASON_ORDER = ("missing_eye_csv", "ValidTrackingRatio_below_60_percent", "fixation_coordinate_conflict",
+                        "attention_share_conservation_failed")
+PRIMARY_REASON_RULE = ("proposed hierarchy, data availability before derived checks: missing file > valid tracking "
+                       "< 60% > fixation coordinate conflict > attention-share conservation; the original QC "
+                       "applies all criteria jointly and defines no precedence")
+
+
+def _primary_reason(logged: str) -> str:
+    reasons = [r.strip() for r in logged.split(";") if r.strip() and r.strip() != "nan"]
+    if len(reasons) == 1:
+        return reasons[0]
+    known = [r for r in PRIMARY_REASON_ORDER if r in reasons]
+    if known and set(reasons) <= set(PRIMARY_REASON_ORDER):
+        return known[0]
+    return "Unknown (logged reasons outside the hierarchy)"
+
+
 def step03(src: Source) -> Step:
     status = src.csv("evidence", "R06d_eye_trial_status.csv")
     margins = src.csv("evidence", "R06r_retention_margins.csv")
@@ -583,9 +600,12 @@ def step03(src: Source) -> Step:
         "The distribution of data loss over conditions and rounds, the logged reasons, and the order of scenes and "
         "participants in each sequence.",
         "数据丢失在条件与轮次上的分布、记录的排除原因，以及各序列的场景顺序与人数。",
-        "Descriptive. It cannot show that data are missing at random or rule out loss related to head turning; "
-        "a primary-reason hierarchy is not imposed because the QC log does not define one.",
-        "仅为描述。不能证明随机缺失，也不能排除与头部转向相关的丢失；QC 记录未定义主要原因层级，因此不强行设定。",
+        "Descriptive. It cannot show that data are missing at random or rule out loss related to head turning. "
+        "The original QC applies its criteria jointly and defines no precedence; the primary reason of a trial "
+        "with several logged reasons follows a proposed hierarchy (PrimaryReasonRule) and all logged reasons are "
+        "kept (LoggedReasons).",
+        "仅为描述。不能证明随机缺失，也不能排除与头部转向相关的丢失。原 QC 同时应用各项标准、未定义优先级；"
+        "有多个记录原因的试次按建议层级确定主要原因（PrimaryReasonRule），全部原始原因保留在 LoggedReasons。",
     )
     step.code = ["src/paper_analysis/revision/r1_evidence.py", "src/paper_analysis/teacher/eye.py"]
     step.sample.append((f"Registered: {registered}.", f"登记：{registered}。"))
@@ -594,9 +614,9 @@ def step03(src: Source) -> Step:
         status["Included"] = status["Included"].astype(str).str.lower().isin(["true", "1"])
         status["LoggedReasons"] = status["EyeStatus"].where(~status["Included"])
         status["ReasonCount"] = status["LoggedReasons"].fillna("").map(lambda v: len([r for r in v.split(";") if r]))
-        status["PrimaryReason"] = np.where(status["Included"], "retained",
-                                           np.where(status["ReasonCount"].eq(1), status["LoggedReasons"],
-                                                    "Unknown (several logged reasons; hierarchy not defined)"))
+        status["PrimaryReason"] = [("retained" if included else _primary_reason(str(reasons)))
+                                   for included, reasons in zip(status["Included"], status["LoggedReasons"])]
+        status["PrimaryReasonRule"] = np.where(status["ReasonCount"].gt(1), PRIMARY_REASON_RULE, "")
         name = f"All_{len(status)}_Trials"
         step.sheets.append(Sheet(name, _missing_status(status, ["ValidTrackingRatio", "SoftwareTrackingRatio",
                                                                 "RecordingDuration"]), "R06d",
@@ -1186,6 +1206,76 @@ def input_inventory(src: Source) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+ID_SOURCES = (("evidence", "R06d_eye_trial_status.csv"), ("questionnaire", "Q05_model_input.csv"),
+              ("models", "R08m_matched_trials_all_fields.csv"), ("evidence", "R01f_trial_table_primary.csv"))
+
+
+def participant_codes(src: Source) -> dict[str, str]:
+    """Original participant code -> P01, P02, ... in order of first appearance (registered list first)."""
+    seen: list[str] = []
+    for key, name in ID_SOURCES:
+        frame = src.csv(key, name)
+        if frame is not None and "Participant" in frame:
+            for value in frame["Participant"].dropna().astype(str):
+                if value not in seen:
+                    seen.append(value)
+    width = max(2, len(str(len(seen))))
+    return {original: f"P{index:0{width}d}" for index, original in enumerate(seen, start=1)}
+
+
+def _replace_ids(value: Any, codes: dict[str, str], embedded: list[str]) -> Any:
+    if not isinstance(value, str):
+        return value
+    if value in codes:
+        return codes[value]
+    for original in embedded:              # codes inside composite strings (keys, lists)
+        if original in value:
+            value = value.replace(original, codes[original])
+    return value
+
+
+def pseudonymize_steps(steps: list[Step], codes: dict[str, str]) -> None:
+    """Replace participant codes in every sheet and in the run-dependent report text, in place.
+
+    Exact cell matches are always replaced. Inside longer strings only codes of two or more
+    characters that contain a letter or CJK character are replaced, so numeric codes cannot
+    corrupt numbers.
+    """
+    embedded = sorted((c for c in codes if len(c) >= 2 and re.search(r"[A-Za-z一-鿿]", c)), key=len, reverse=True)
+    for step in steps:
+        for sheet in step.sheets:
+            frame = sheet.frame.copy()
+            for column in frame.columns:
+                if frame[column].dtype == object or isinstance(frame[column].dtype, pd.StringDtype):
+                    frame[column] = frame[column].map(lambda v: _replace_ids(v, codes, embedded)).astype(object)
+            sheet.frame = frame
+        if step.result_table is not None:
+            step.result_table = step.result_table.map(lambda v: _replace_ids(v, codes, embedded))
+        step.results = [(_replace_ids(en, codes, embedded), _replace_ids(zh, codes, embedded))
+                        for en, zh in step.results]
+        step.sample = [(_replace_ids(en, codes, embedded), _replace_ids(zh, codes, embedded))
+                       for en, zh in step.sample]
+        step.unresolved = [_replace_ids(text, codes, embedded) for text in step.unresolved]
+
+
+def leak_check(out: Path, codes: dict[str, str]) -> list[str]:
+    """Search every workbook cell and text file of the written package for an original code."""
+    originals = [c for c in codes if len(c) >= 2 and re.search(r"[A-Za-z一-鿿]", c)]
+    exact = set(originals)                 # numeric codes are not names and would match ordinary numbers
+    found = []
+    for path in sorted(out.rglob("*.xlsx")):
+        for name, frame in pd.read_excel(path, sheet_name=None, dtype=str).items():
+            cells = frame.stack().dropna().astype(object).map(str)
+            hits = cells.isin(exact) | cells.map(lambda v: any(o in v for o in originals))
+            if hits.any():
+                found.append(f"{path.relative_to(out)}/{name}: {int(hits.sum())} cell(s) with an original code")
+    for path in sorted(list(out.rglob("*.md")) + list(out.rglob("*.py"))):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if any(o in text for o in originals):
+            found.append(f"{path.relative_to(out)}: contains an original code")
+    return found
+
+
 def _id_check(src: Source) -> list[str]:
     warnings = []
     for key, name in (("evidence", "R06d_eye_trial_status.csv"), ("questionnaire", "Q05_model_input.csv")):
@@ -1285,7 +1375,7 @@ def _pending_files(src: Source) -> pd.DataFrame:
             for name, info in sorted(src.used.items()) if not info.get("exists")]
     rows += [{"Item": item, "Status": "author input", "Needed for": need} for item, need in (
         ("Projection facts (aSee version, settings, initial orientation)", "Step02 Projection_Audit"),
-        ("Primary-reason hierarchy of the original QC", "Step03 PrimaryReason"),
+        ("Confirmation of the proposed primary-reason hierarchy", "Step03 PrimaryReasonRule"),
         ("Planned scene order of the experiment program", "Step03 Sequence_Order"),
         ("Questionnaire form (S3 wording and direction)", "Step05"),
         ("Confirmation of the reconstructed questionnaire exclusion list", "Step05 Questionnaire_Sample"))]
@@ -1294,7 +1384,7 @@ def _pending_files(src: Source) -> pd.DataFrame:
 
 def export(run_root: str | Path, outdir: str | Path, *, scenes: dict[str, Any] | None = None,
            rules: str | Path | None = None, python: str | None = None, repo_commit: str | None = None,
-           repo_root: str | Path | None = None) -> dict:
+           repo_root: str | Path | None = None, pseudonymize: bool = True) -> dict:
     from .teacher_requirements import Context, evaluate
 
     run_root, out = Path(run_root).resolve(), Path(outdir).resolve()
@@ -1309,6 +1399,12 @@ def export(run_root: str | Path, outdir: str | Path, *, scenes: dict[str, Any] |
     python = python or sys.executable
     src = Source(run_root)
     steps = [step01(src), step02(src, scenes), step03(src), step04(src), step05(src), beyond_stage1(src)]
+    codes = participant_codes(src) if pseudonymize else {}
+    if codes:
+        pseudonymize_steps(steps, codes)
+        # The map stays beside the package (never inside it, never in the ZIP) for the authors' own checks.
+        pd.DataFrame({"OriginalCode": list(codes), "PackageCode": list(codes.values())}).to_csv(
+            out.with_name(out.name + "_PARTICIPANT_CODE_MAP_LOCAL_ONLY.csv"), index=False, encoding="utf-8-sig")
     generated = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     provenance = _provenance(run_root, repo_commit, Path(repo_root or REPO_ROOT))
     audit = pd.DataFrame([{"SourceFile": name, "Exists": info.get("exists"), "SHA256": info.get("sha256"),
@@ -1333,7 +1429,10 @@ def export(run_root: str | Path, outdir: str | Path, *, scenes: dict[str, Any] |
             encoding="utf-8")
     (out / "Author_Writing_Notes.md").write_text(AUTHOR_NOTES.replace("{enrichment_note}", _enrichment_note(src)),
                                                  encoding="utf-8")
-    warnings = _id_check(src)
+    if codes:
+        warnings = [f"original participant code left in {hit}" for hit in leak_check(out, codes)]
+    else:
+        warnings = _id_check(src)
     reconciliation = src.csv("evidence", "R09_manuscript_reconciliation.csv")
     context = Context(out=out, steps={s.folder: s for s in steps}, status=statuses, rules_copied=rules_copied,
                       privacy_warnings=warnings, reconciliation=reconciliation)
@@ -1382,4 +1481,5 @@ def export(run_root: str | Path, outdir: str | Path, *, scenes: dict[str, Any] |
             raise StageBlockedError(f"{archive} failed its integrity check")
     return {"status": "complete" if all(o["Status"] == "Completed" for o in overview) else "partial",
             "outdir": str(out), "archive": str(archive), "steps": overview, "privacy_warnings": warnings,
+            "participant_codes": "pseudonymized (map beside the package)" if codes else "original",
             "requirements": counts.to_dict()}

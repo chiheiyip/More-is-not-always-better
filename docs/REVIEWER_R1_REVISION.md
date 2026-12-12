@@ -335,6 +335,24 @@ repeats its command's rows, and `ACCEPTANCE_CHECKLIST.md` lists all open items.
 Finally the folder is zipped beside it (`BAE_Revision/<run-id>.zip`) and the archive
 is verified.
 
+Participant codes. By default every participant code in the package (all sheets, report
+text, figure data) is replaced by `P01`, `P02`, … in order of first appearance in the
+registered list, as Command 00 requires de-identified IDs. The map is written beside the
+package as `<package>_PARTICIPANT_CODE_MAP_LOCAL_ONLY.csv`, never inside it or the ZIP;
+keep it private. After writing, every workbook cell and text file is searched for an
+original code (C00-A8). `--keep-participant-ids` turns this off.
+
+Primary exclusion reason. The original QC applies its criteria jointly and logs all
+failing ones; it defines no precedence. Step03 keeps every logged reason
+(`LoggedReasons`) and, for trials with several, takes the primary reason from a proposed
+hierarchy, data availability before derived checks: missing file > valid tracking < 60% >
+fixation coordinate conflict > attention-share conservation (`PrimaryReasonRule`). The
+supervisor should confirm it; it changes no count.
+
+Valid tracking duration. When the sampling interval is irregular across trials the
+duration stays NA with its reason, which Command 01 allows; C01-3e and Fig03 then count
+as complete with only the confirmable measures drawn.
+
 Area basis. Command 02 takes the original enrichment denominator to be AOI pixels /
 valid scene pixels. The sealed eye pipeline uses cos(latitude)-weighted areas for scenes
 the mapping declares equirectangular. `R13_area_basis_QA` identifies the basis whose

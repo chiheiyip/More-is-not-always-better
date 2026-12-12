@@ -164,3 +164,42 @@ def test_name_like_participant_codes_are_flagged(tmp_path):
     pd.DataFrame({"Participant": ["张三", "P02"]}).to_csv(folder / "R06d_eye_trial_status.csv", index=False)
     warnings = teacher_package._id_check(teacher_package.Source(tmp_path / "run"))
     assert len(warnings) == 1 and "R06d" in warnings[0]
+
+
+def test_participant_codes_are_replaced_everywhere(run_root, tmp_path):
+    """Name-like codes (here: Chinese names) must not survive anywhere in the package or its ZIP."""
+    run, _ = run_root
+    named = tmp_path / "run"
+    shutil.copytree(run, named)
+    status = pd.read_csv(named / "reviewer_r1_evidence" / "R06d_eye_trial_status.csv", encoding="utf-8-sig")
+    originals = sorted(status["Participant"].astype(str).unique())
+    names = {code: f"测试{chr(0x4E00 + i)}{chr(0x4E10 + i)}" for i, code in enumerate(originals)}
+    for csv in named.rglob("*.csv"):
+        frame = pd.read_csv(csv, encoding="utf-8-sig")
+        if "Participant" in frame:
+            frame["Participant"] = frame["Participant"].astype(str).map(lambda v: names.get(v, v))
+            frame.to_csv(csv, index=False, encoding="utf-8-sig")
+    out = tmp_path / "pkg"
+    summary = teacher_package.export(named, out)
+    assert summary["privacy_warnings"] == []
+    mapping = pd.read_csv(tmp_path / "pkg_PARTICIPANT_CODE_MAP_LOCAL_ONLY.csv", encoding="utf-8-sig")
+    assert set(names.values()) <= set(mapping["OriginalCode"]) and mapping["PackageCode"].str.match(r"P\d+$").all()
+    assert not teacher_package.leak_check(out, dict(zip(mapping["OriginalCode"], mapping["PackageCode"])))
+    trials = pd.read_excel(out / "Step01_Absolute_TFD" / "01_Absolute_TFD.xlsx", sheet_name="Trial_Data")
+    assert trials["Participant"].astype(str).str.match(r"P\d+$").all()
+    import zipfile
+    with zipfile.ZipFile(summary["archive"]) as handle:
+        assert not any("CODE_MAP" in name for name in handle.namelist())
+    compliance = pd.read_excel(out / "Command_Compliance.xlsx", sheet_name="Requirements").set_index("ID")
+    assert compliance.loc["C00-A8", "Status"] == "Completed"
+
+
+def test_primary_reason_follows_the_proposed_hierarchy():
+    assert teacher_package._primary_reason("attention_share_conservation_failed") == \
+        "attention_share_conservation_failed"
+    assert teacher_package._primary_reason(
+        "attention_share_conservation_failed;ValidTrackingRatio_below_60_percent") == \
+        "ValidTrackingRatio_below_60_percent"
+    assert teacher_package._primary_reason("fixation_coordinate_conflict; attention_share_conservation_failed") == \
+        "fixation_coordinate_conflict"
+    assert teacher_package._primary_reason("ValidTrackingRatio_below_60_percent;other").startswith("Unknown")
