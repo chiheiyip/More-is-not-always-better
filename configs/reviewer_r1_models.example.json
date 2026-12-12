@@ -1,5 +1,5 @@
 {
-  "_comment": "Copy to reviewer_r1_models.local.json (git-ignored). Paths are relative to this file. questionnaire_manuscript_dir is a completed batch 0 run (Q05_model_input.csv). head_orientation: leave null to use the gaze-centred proxy; set it only after R14a lists the head columns and their units are confirmed.",
+  "_comment": "Copy to reviewer_r1_models.local.json (git-ignored). Paths are relative to this file. questionnaire_manuscript_dir is a completed batch 0 run (Q05_model_input.csv). head_orientation: leave null to use the gaze-centred proxy; set it only after R14a lists the head columns and their units are confirmed. eeg_denominator_dir may be the run root, its 10_eeg_denominator_sensitivity folder or the model folder itself (main_1_45, audit_models/NoHF_1_45, or A|B|C of an eeg_denominator run). analysis_contract.json is found beside the models, one level up, or in <run>/audit_models/ (formal No-HF layout); set eeg_analysis_contract only if it is elsewhere. projection_override: the AOI export leaves ProjectionType unknown, so spherical area shares and R14 window-in-view are not computed; set it to \"equirectangular\" only after confirming the scene images are 360x180 equirectangular panoramas (the 2:1 canvas is checked).",
   "outputs_root": "../outputs",
   "run_id": null,
   "rscript": "../scripts/portable_rscript.cmd",
@@ -7,6 +7,7 @@
   "scene_aoi_mapping": "path/to/scene_AOI_mapping.xlsx",
   "eye_stage2_dir": "path/to/teacher_run/02_eye_stage2",
   "eeg_denominator_dir": "path/to/formal_run/10_eeg_denominator_sensitivity",
+  "eeg_analysis_contract": null,
   "questionnaire_manuscript_dir": "path/to/revision_runs/<run-id>/questionnaire_manuscript",
   "r1_models": {
     "fov_deg": {
@@ -17,6 +18,7 @@
     "refit_tolerance": 1e-06,
     "reml": true,
     "emmeans_df_method": "kenward-roger",
+    "projection_override": null,
     "head_orientation": null,
     "_head_orientation_example": {
       "yaw_column": "COLUMN_FROM_R14a",

@@ -23,7 +23,7 @@ def _box(x0, y0, x1, y1):
     return {"points": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]}
 
 
-def _aoi_files(root: Path) -> pd.DataFrame:
+def _aoi_files(root: Path, projection: str = "equirectangular") -> pd.DataFrame:
     rows = []
     for complexity, wwr in CONDITIONS:
         width = WINDOW_WIDTH[wwr]
@@ -36,14 +36,15 @@ def _aoi_files(root: Path) -> pd.DataFrame:
         path.parent.mkdir(exist_ok=True)
         path.write_text(json.dumps(document), encoding="utf-8")
         rows.append({"AOIImageID": f"{complexity}_{wwr}", "SceneID": f"{complexity}_{wwr}", "WWR": wwr,
-                     "Complexity": complexity, "AOIFile": str(path), "ProjectionType": "equirectangular",
+                     "Complexity": complexity, "AOIFile": str(path), "ProjectionType": projection,
                      "MappingRole": "formal"})
     return pd.DataFrame(rows)
 
 
-def _sources(root: Path, participants: int = 18, seed: int = 11) -> Path:
+def _sources(root: Path, participants: int = 18, seed: int = 11, projection: str = "equirectangular",
+             settings: dict | None = None) -> Path:
     rng = np.random.default_rng(seed)
-    mapping = _aoi_files(root)
+    mapping = _aoi_files(root, projection)
     mapping.to_csv(root / "scene_aoi_mapping.csv", index=False)
     scenes = {row["AOIImageID"]: load_scene_masks(row, root) for _, row in mapping.iterrows()}
     areas = {i: {row["AOICategory"]: row for row in scene_area_rows(s)} for i, s in scenes.items()}
@@ -110,7 +111,7 @@ def _sources(root: Path, participants: int = 18, seed: int = 11) -> Path:
     pd.DataFrame(aoi_rows).to_excel(eye / "05_trial_AOI_level_data.xlsx", index=False)
     level = pd.DataFrame(levels)
     level.to_excel(eye / "06_trial_level_eye_tracking_data.xlsx", index=False)
-    level.drop(columns="AOIImageID").to_csv(eye / "eye_stage2_model_input.csv", index=False)
+    level.to_csv(eye / "eye_stage2_model_input.csv", index=False)
     placeholder = pd.DataFrame([
         {"outcome": "TableShare", "model": "teacher_eye_lmm_CR2_companion", "term": "(Intercept)", "estimate": 0.0,
          "std.error": 0.1, "df": 20.0, "p.value": 0.5, "p.value.BH": 0.6},
@@ -125,7 +126,7 @@ def _sources(root: Path, participants: int = 18, seed: int = 11) -> Path:
     pd.DataFrame(questionnaire).to_csv(qdir / "Q05_model_input.csv", index=False, encoding="utf-8-sig")
     config = {"trial_order_mapping": str(root / "trials.csv"), "scene_aoi_mapping": str(root / "scene_aoi_mapping.csv"),
               "eye_stage2_dir": str(eye), "questionnaire_manuscript_dir": str(qdir), "rscript": "Rscript",
-              "r1_models": {"emmeans_df_method": "asymptotic"}}
+              "r1_models": {"emmeans_df_method": "asymptotic", **(settings or {})}}
     path = root / "r1_models.json"
     path.write_text(json.dumps(config), encoding="utf-8")
     return path
@@ -150,7 +151,7 @@ def test_geometry_matches_construction(tmp_path):
 
 def test_visibility_lookup(tmp_path):
     config = stage.load_config(_sources(tmp_path, participants=3))
-    scene, _ = stage.load_scenes(config)["C0_WWR15"]
+    scene = stage.load_scenes(config)["C0_WWR15"]["scene"]
     lookup = stage.visibility_lookup(scene, "Window", 110, 90)
     visible, fraction = stage._lookup(lookup, np.array([0.0, 60.0, -60.0, 90.0]), np.array([0.0, 0.0, 0.0, 20.0]))
     # Windows span |az| ~80..90: not in a 110-deg field facing forward, half the window area otherwise.
@@ -244,15 +245,8 @@ def _r_ready() -> bool:
 
 
 @pytest.mark.skipif(not _r_ready(), reason="R analysis packages are not installed")
-def test_r_models_require_reproduced_refits(tmp_path, monkeypatch):
+def test_r_models_require_reproduced_refits(tmp_path, contract_r):
     config = stage.load_config(_sources(tmp_path))
-
-    def direct_r(rscript, script, arguments, required=True):
-        result = subprocess.run(["Rscript", str(script), *arguments], capture_output=True, text=True)
-        assert result.returncode == 0, result.stdout + result.stderr
-        return True
-
-    monkeypatch.setattr("paper_analysis.teacher.r_runner.invoke_r", direct_r)
     with pytest.raises(StageBlockedError, match="do not reproduce"):
         stage.run(config, tmp_path / "first", REPO, r_required=True)
     first = tmp_path / "first"
@@ -286,3 +280,41 @@ def test_r_models_require_reproduced_refits(tmp_path, monkeypatch):
     assert set(posthoc["area_basis"]) == {"pixel", "spherical"}
     tracking = pd.read_csv(out / "R06e_tracking_failure_tests.csv")
     assert set(tracking["outcome"]) == {"included", "valid_ratio"}
+
+
+def test_unknown_projection_is_reported_not_crashed(tmp_path):
+    config = stage.load_config(_sources(tmp_path, participants=6, projection="unknown"))
+    summary = stage.run(config, tmp_path / "out", REPO, r_required=False)
+    out = tmp_path / "out"
+    assert summary["sealed_area_basis"] == "pixel"          # stage 1 used pixel shares for unknown projections
+    assert summary["window_in_view_method"] == "not_computed"
+    view = pd.read_csv(out / "R14b_window_in_view_trial_level.csv", encoding="utf-8-sig")
+    assert view["Status"].str.startswith("not_computed").all()
+    area = pd.read_csv(out / "R13_input_enrichment_by_area_basis.csv", encoding="utf-8-sig")
+    assert not [c for c in area.columns if c.endswith("__spherical")]
+    qa = pd.read_csv(out / "R13_area_basis_QA.csv", encoding="utf-8-sig")
+    assert qa["Status"].dropna().str.startswith("not_computed").any()
+    geometry = pd.read_csv(out / "R11_R12_AOI_area_and_azimuth_by_image.csv", encoding="utf-8-sig")
+    assert geometry["GeometryStatus"].str.startswith("not_computed").sum() == len(geometry) - 3   # 3 empty C0 Equipment masks
+
+
+def test_projection_override_requires_a_2_to_1_canvas(tmp_path):
+    config = stage.load_config(_sources(tmp_path, participants=6, projection="unknown",
+                                        settings={"projection_override": "equirectangular"}))
+    summary = stage.run(config, tmp_path / "out", REPO, r_required=False)
+    assert summary["sealed_area_basis"] == "pixel"
+    assert summary["window_in_view_method"] == "gaze_centred_proxy"
+    assert "config_override" in summary["geometry_projection"]
+    out = tmp_path / "out"
+    area = pd.read_csv(out / "R13_input_enrichment_by_area_basis.csv", encoding="utf-8-sig")
+    assert area["LogWindowEnrichment__spherical"].notna().any()
+    geometry = pd.read_csv(out / "R11_R12_AOI_area_and_azimuth_by_image.csv", encoding="utf-8-sig")
+    table = geometry.set_index(["AOIImageID", "AOICategory"]).loc[("C0_WWR15", "Table")]
+    assert table["CentroidAzimuth_deg"] == pytest.approx(0.5, abs=1e-6)
+    assert table["SealedAOIAreaShare"] == pytest.approx(table["PixelAreaShare"])
+
+    document = json.loads((tmp_path / "aoi" / "C0_WWR15.json").read_text(encoding="utf-8"))
+    document["image"]["height"] = 200                       # 360 x 200 is not an equirectangular canvas
+    (tmp_path / "aoi" / "C0_WWR15.json").write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(StageBlockedError, match="not 2:1"):
+        stage.load_scenes(config)

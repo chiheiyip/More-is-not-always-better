@@ -49,7 +49,7 @@ ROIS = ("F", "P", "O")
 BANDS = ("theta", "alpha", "beta")
 AOI_ORDER = ["Table", "Window", "Equipment", "Background", "OffStimulus"]
 PATH_KEYS = {"outputs_root", "trial_order_mapping", "participant_information", "eye_stage2_dir",
-             "eeg_denominator_dir", "questionnaire_sample_decision"}
+             "eeg_denominator_dir", "eeg_analysis_contract", "questionnaire_sample_decision"}
 
 
 def load_config(path: str | Path) -> dict[str, Any]:
@@ -81,11 +81,13 @@ def _eye_files(config: dict[str, Any]) -> dict[str, Path]:
 
 
 def _eeg_files(config: dict[str, Any]) -> dict[str, Path]:
-    root = Path(config["eeg_denominator_dir"])
-    files = {f"trim_{t}": root / "main_1_45" / f"trim_{t}s" / "input.csv" for t in TRIMS}
-    files["family_factors"] = root / "main_1_45" / "family_factors.csv"
-    files["contract"] = root / "analysis_contract.json"
-    return files
+    """Sealed EEG model folder and contract, whichever run layout produced them (eeg_layout)."""
+    from .eeg_layout import resolve_eeg_layout
+
+    if not config.get("eeg_denominator_dir"):
+        raise StageBlockedError("eeg_denominator_dir is not configured (run root, its "
+                                "10_eeg_denominator_sensitivity folder, or the main_1_45 model folder)")
+    return resolve_eeg_layout(config["eeg_denominator_dir"], config.get("eeg_analysis_contract"))["files"]
 
 
 def preflight(config: dict[str, Any]) -> dict[str, Any]:
@@ -464,6 +466,8 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *, r_
     total_frames, total_qa = total_power_inputs(frames)
     _write(total_qa, outdir / "R04_total_power_derivation_QA.csv")
     summary["total_power_status"] = "derived; bands consistent"
+    summary["eeg_model_dir"] = str(Path(eeg["family_factors"]).parent)
+    summary["eeg_analysis_contract"] = str(eeg["contract"])
     common_keys = set.intersection(*[set(map(tuple, f[["Participant", "GlobalTrialOrder"]].to_numpy())) for f in frames.values()])
     eeg_common = frames[0].loc[[tuple(k) in common_keys for k in frames[0][["Participant", "GlobalTrialOrder"]].to_numpy()]]
     results["eeg_common"] = eeg_common

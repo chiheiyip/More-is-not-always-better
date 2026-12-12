@@ -1,5 +1,6 @@
 # Reviewer round 1, batch 2 companion models (BAE-D-26-09554).
-# usage: revision_r1_models.R task input outdir [reml df_method] [second_input]
+# usage: revision_r1_models.R input outdir task [reml df_method] [second_input]
+#   (input first and outdir second: the contract of paper_analysis.teacher.r_runner.invoke_r)
 #   within_s3    R08  S3 on person-mean-centred gaze shares (within / between person)
 #   tracking     R06e eye-data loss by condition and round
 #   first_round  R10  principal contrasts, full sample vs first round only
@@ -7,14 +8,14 @@
 #   area_basis   R13  family B enrichment models under the sealed and the alternative area basis
 # Nothing here overwrites or replaces a registered model; every table is a revision companion.
 args <- commandArgs(trailingOnly = TRUE)
-if (length(args) < 3) stop("usage: revision_r1_models.R task input outdir [reml df_method] [second_input]")
+if (length(args) < 3) stop("usage: revision_r1_models.R input outdir task [reml df_method] [second_input]")
 file_arg <- grep("^--file=", commandArgs(FALSE), value = TRUE)
 script_dir <- dirname(normalizePath(sub("^--file=", "", file_arg[[1]])))
 source(file.path(script_dir, "common.R"))
 assert_packages()
-task <- args[[1]]
-input <- read_teacher_csv(args[[2]])
-outdir <- args[[3]]
+input <- read_teacher_csv(args[[1]])
+outdir <- args[[2]]
+task <- args[[3]]
 reml <- length(args) >= 4 && identical(trimws(args[[4]]), "1")
 df_method <- if (length(args) >= 5) trimws(args[[5]]) else "default"
 second_input <- if (length(args) >= 6 && nzchar(trimws(args[[6]]))) trimws(args[[6]]) else ""

@@ -163,12 +163,8 @@ def _r_ready() -> bool:
 
 
 @pytest.mark.skipif(not _r_ready(), reason="R analysis packages are not installed")
-def test_r_contrasts_require_reproduced_refit_and_total_power_models(tmp_path, monkeypatch):
+def test_r_contrasts_require_reproduced_refit_and_total_power_models(tmp_path, monkeypatch, contract_r):
     config = stage.load_config(_sources(tmp_path))
-
-    def direct_r(rscript, script, arguments, required=True):
-        subprocess.run(["Rscript", str(script), *arguments], check=True, capture_output=True)
-        return True
 
     def stub_support(stage_dir, repo_root):
         for name in ("eeg_audit.R", "eeg_factor_tests.R", "common.R"):
@@ -177,7 +173,6 @@ def test_r_contrasts_require_reproduced_refit_and_total_power_models(tmp_path, m
             "configure_locked_runtime <- function(...) invisible(NULL)\n", encoding="utf-8")
         (stage_dir / "runtime-versions.lock.json").write_text("{}", encoding="utf-8")
 
-    monkeypatch.setattr("paper_analysis.teacher.r_runner.invoke_r", direct_r)
     monkeypatch.setattr(stage, "_stage_r_support", stub_support)
     # A sealed table that does not match the refit must withhold the contrasts.
     with pytest.raises(StageBlockedError, match="do not reproduce"):

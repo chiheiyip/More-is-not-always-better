@@ -45,12 +45,13 @@ from .r1_evidence import _canonical, _condition_mean_table, retention
 STAGE = "reviewer-r1-models"
 R_SCRIPT = Path("analysis/r/revision_r1_models.R")
 PATH_KEYS = {"outputs_root", "trial_order_mapping", "scene_aoi_mapping", "eye_stage2_dir",
-             "eeg_denominator_dir", "questionnaire_manuscript_dir"}
+             "eeg_denominator_dir", "eeg_analysis_contract", "questionnaire_manuscript_dir"}
 KEYS = ["Participant", "GlobalTrialOrder"]
 HEAD_PATTERN = re.compile(r"head|yaw|pitch|roll|rotation|orientation|camera|hmd|quaternion|euler", re.I)
 DEFAULTS = {"fov_deg": {"horizontal": 110.0, "vertical": 90.0}, "table_azimuth_tolerance_deg": 5.0,
             "refit_tolerance": 1e-6, "reml": True, "emmeans_df_method": "kenward-roger",
-            "head_orientation": None}
+            "head_orientation": None, "projection_override": None}
+UNSPECIFIED_PROJECTIONS = {"", "unknown", "nan", "none"}
 
 
 def load_config(path: str | Path) -> dict[str, Any]:
@@ -95,9 +96,10 @@ def _files(config: dict[str, Any]) -> dict[str, Path]:
         files.update({"q_input": q / "Q05_model_input.csv", "q_fixed": q / "Q05b_fixed_effects.csv",
                        "q_omnibus": q / "Q05c_omnibus_tests.csv", "q_posthoc": q / "Q07a_wwr_by_experience_posthoc.csv"})
     if config.get("eeg_denominator_dir"):
-        e = Path(config["eeg_denominator_dir"])
-        files.update({"eeg_factors": e / "main_1_45" / "family_factors.csv",
-                      "eeg_trim0": e / "main_1_45" / "trim_0s" / "input.csv"})
+        from .eeg_layout import resolve_eeg_layout
+
+        eeg = resolve_eeg_layout(config["eeg_denominator_dir"], config.get("eeg_analysis_contract"))["files"]
+        files.update({"eeg_factors": eeg["family_factors"], "eeg_trim0": eeg["trim_0"]})
     return files
 
 
@@ -147,23 +149,34 @@ def _scene_masks(scene) -> dict[str, np.ndarray]:
             "Background": scene.valid_scene & ~union}
 
 
-def aoi_geometry(scene, fov_h: float, fov_v: float) -> list[dict[str, Any]]:
-    """R11/R12 rows for one AOI image (equirectangular geometry; pixel rows always)."""
+def aoi_geometry(scene, fov_h: float, fov_v: float, *, projection: str | None = None,
+                 projection_source: str = "mapping") -> list[dict[str, Any]]:
+    """R11/R12 rows for one AOI image.
+
+    Pixel and spherical shares are computed here; the sealed `AOIAreaShare` (from the
+    image's mapped ProjectionType, as stage 1 used it) is kept alongside for the basis check.
+    `projection` is the projection used for geometry (the mapped one unless overridden)."""
     from paper_analysis.teacher.eye import scene_area_rows
 
     areas = {row["AOICategory"]: row for row in scene_area_rows(scene)}
-    equirectangular = scene.projection_type == "equirectangular"
+    projection = projection or scene.projection_type
+    equirectangular = projection == "equirectangular"
     azimuth, elevation = pixel_angles(scene.width, scene.height)
     pixel_sr = np.cos(np.deg2rad(elevation))[:, None] * (2 * np.pi / scene.width) * (np.pi / scene.height)
     forward = (np.abs(elevation) <= fov_v / 2)[:, None] & (np.abs(azimuth) <= fov_h / 2)[None, :]
     cos_distance = np.cos(np.deg2rad(elevation))[:, None] * np.cos(np.deg2rad(azimuth))[None, :]
+    valid_pixels = int(scene.valid_scene.sum())
+    valid_sr = float((pixel_sr * scene.valid_scene).sum())
     rows = []
     for name, mask in _scene_masks(scene).items():
-        row = {key: areas[name][key] for key in ("AOIImageID", "AOICategory", "ProjectionType", "PixelArea",
-                                                  "PixelAreaShare", "SphericalWeightedAreaShare", "AreaBasis")}
-        row["StudyAreaBasis"] = areas[name]["AreaBasis"]
+        row = {"AOIImageID": scene.image_id, "AOICategory": name,
+               "MappedProjectionType": scene.projection_type or "unknown",
+               "GeometryProjection": projection or "unknown", "ProjectionSource": projection_source,
+               "PixelArea": int(mask.sum()), "PixelAreaShare": mask.sum() / valid_pixels,
+               "SphericalWeightedAreaShare": (float((pixel_sr * mask).sum()) / valid_sr) if equirectangular else np.nan,
+               "SealedAOIAreaShare": areas[name]["AOIAreaShare"], "SealedAreaBasis": areas[name]["AreaBasis"]}
         if not equirectangular or not mask.any():
-            row["GeometryStatus"] = "empty_mask" if not mask.any() else "projection_not_equirectangular"
+            row["GeometryStatus"] = "empty_mask" if not mask.any() else f"not_computed_projection_{projection or 'unknown'}"
             rows.append(row)
             continue
         weights = pixel_sr * mask
@@ -222,29 +235,50 @@ def _lookup(table: dict[str, np.ndarray], az: np.ndarray, el: np.ndarray) -> tup
     return table["any"][e, a], table["fraction"][e, a]
 
 
-def load_scenes(config: dict[str, Any], image_ids: set[str] | None = None) -> dict[str, Any]:
+def geometry_projection(scene, override: str | None) -> tuple[str, str]:
+    """Projection used for viewing geometry and its source.
+
+    A mapped ProjectionType is always used as given. Only images whose ProjectionType is
+    unspecified may take the configured override, and only if the canvas is 2:1 (an
+    equirectangular 360 x 180 degree panorama); otherwise the stage stops."""
+    mapped = str(scene.projection_type or "").strip().lower()
+    if mapped not in UNSPECIFIED_PROJECTIONS or not override:
+        return mapped or "unknown", "mapping"
+    if str(override).strip().lower() != "equirectangular":
+        raise StageBlockedError(f"Unsupported projection_override {override!r}; only 'equirectangular' is allowed")
+    if abs(scene.width - 2 * scene.height) > 1:
+        raise StageBlockedError(f"projection_override=equirectangular, but AOI image {scene.image_id} is "
+                                f"{scene.width} x {scene.height} px, not 2:1")
+    return "equirectangular", "config_override (ProjectionType unspecified; 2:1 canvas verified)"
+
+
+def load_scenes(config: dict[str, Any], image_ids: set[str] | None = None) -> dict[str, dict[str, Any]]:
     from paper_analysis.teacher.eye import load_scene_masks
 
     mapping_path = Path(config["scene_aoi_mapping"])
     mapping = read_table(mapping_path)
     if "MappingRole" in mapping:
         mapping = mapping.loc[mapping["MappingRole"].fillna("formal").astype(str).str.strip().str.lower().eq("formal")]
+    override = _settings(config).get("projection_override")
     scenes = {}
     for _, row in mapping.drop_duplicates("AOIImageID").iterrows():
         image_id = str(row["AOIImageID"])
         if image_ids is not None and image_id not in image_ids:
             continue
-        scenes[image_id] = (load_scene_masks(row, mapping_path.parent), row)
+        scene = load_scene_masks(row, mapping_path.parent)
+        projection, source = geometry_projection(scene, override)
+        scenes[image_id] = {"scene": scene, "mapping": row, "projection": projection, "projection_source": source}
     return scenes
 
 
-def geometry_tables(scenes: dict[str, Any], settings: dict[str, Any]) -> dict[str, pd.DataFrame]:
+def geometry_tables(scenes: dict[str, dict[str, Any]], settings: dict[str, Any]) -> dict[str, pd.DataFrame]:
     fov = settings["fov_deg"]
     rows = []
-    for scene, mapping_row in scenes.values():
-        for row in aoi_geometry(scene, fov["horizontal"], fov["vertical"]):
+    for entry in scenes.values():
+        for row in aoi_geometry(entry["scene"], fov["horizontal"], fov["vertical"],
+                                projection=entry["projection"], projection_source=entry["projection_source"]):
             for field in ("SceneID", "WWR", "Complexity"):
-                row[field] = mapping_row.get(field)
+                row[field] = entry["mapping"].get(field)
             rows.append(row)
     table = pd.DataFrame(rows)
     table["WWR"] = table["WWR"].astype(str)
@@ -262,7 +296,7 @@ def geometry_tables(scenes: dict[str, Any], settings: dict[str, Any]) -> dict[st
                        else "table_position_differs_between_images"),
         }])
     else:
-        check = pd.DataFrame([{"Images": 0, "Status": "no_equirectangular_table_geometry"}])
+        check = pd.DataFrame([{"Images": 0, "Status": "not_computed_no_equirectangular_geometry"}])
     return {"geometry": table, "table_check": check}
 
 
@@ -315,15 +349,30 @@ def area_basis_input(model_input: pd.DataFrame, trial_level: pd.DataFrame, trial
                      geometry: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Recompute enrichment on the pixel and spherical bases; check the sealed values first."""
     image = trial_level[KEYS + ["AOIImageID"]].astype({"AOIImageID": str})
-    frame = model_input.merge(image, on=KEYS, how="left", validate="one_to_one")
+    if "AOIImageID" in model_input:
+        # The sealed model input already names the image; use it, and require agreement.
+        frame = model_input.astype({"AOIImageID": str})
+        check = frame[KEYS + ["AOIImageID"]].merge(image, on=KEYS, how="left", validate="one_to_one",
+                                                   suffixes=("", "_trial_level"))
+        conflict = check["AOIImageID_trial_level"].notna() & check["AOIImageID"].ne(check["AOIImageID_trial_level"])
+        if conflict.any():
+            raise StageBlockedError(f"{int(conflict.sum())} trials name different AOI images in the eye model "
+                                    "input and the trial-level data")
+    else:
+        frame = model_input.merge(image, on=KEYS, how="left", validate="one_to_one")
+    frame = frame.drop(columns=[c for c in frame.columns if c.startswith("Sealed") and c.endswith("Area")])
     area = geometry.pivot_table(index="AOIImageID", columns="AOICategory",
                                 values=["PixelAreaShare", "SphericalWeightedAreaShare"], aggfunc="first")
     sealed_area = (trial_aoi.loc[trial_aoi["AOICategory"].isin(["Table", "Window"])]
+                   .drop_duplicates(KEYS + ["AOICategory"])
                    .pivot_table(index=KEYS, columns="AOICategory", values="AOIAreaShare", aggfunc="first")
                    .rename(columns=lambda c: f"Sealed{c}Area").reset_index())
     frame = frame.merge(sealed_area, on=KEYS, how="left", validate="one_to_one")
     qa = []
-    for basis, column in (("pixel", "PixelAreaShare"), ("spherical", "SphericalWeightedAreaShare")):
+    available = [("pixel", "PixelAreaShare")]
+    if geometry["SphericalWeightedAreaShare"].notna().any():
+        available.append(("spherical", "SphericalWeightedAreaShare"))
+    for basis, column in available:
         for aoi in ("Table", "Window"):
             lookup = area[(column, aoi)] if (column, aoi) in area else pd.Series(dtype=float)
             frame[f"{aoi}Area__{basis}"] = frame["AOIImageID"].map(lookup)
@@ -334,8 +383,11 @@ def area_basis_input(model_input: pd.DataFrame, trial_level: pd.DataFrame, trial
         for aoi in ("Table", "Window"):
             diff = (frame[f"{aoi}Area__{basis}"] - frame[f"Sealed{aoi}Area"]).abs()
             qa.append({"AreaBasis": basis, "AOI": aoi, "MaxAbsDifferenceFromSealedArea": float(diff.max())})
+    if len(available) == 1:
+        qa.append({"AreaBasis": "spherical", "AOI": "all", "MaxAbsDifferenceFromSealedArea": np.nan,
+                   "Status": "not_computed_projection_not_equirectangular (set r1_models.projection_override)"})
     qa = pd.DataFrame(qa)
-    matched = qa.groupby("AreaBasis")["MaxAbsDifferenceFromSealedArea"].max()
+    matched = qa.dropna(subset=["MaxAbsDifferenceFromSealedArea"]).groupby("AreaBasis")["MaxAbsDifferenceFromSealedArea"].max()
     sealed_basis = matched.idxmin() if matched.min() < 1e-9 else None
     qa["SealedBasis"] = sealed_basis or "unidentified"
     if sealed_basis is None:
@@ -372,14 +424,24 @@ def raw_header_scan(mapping: pd.DataFrame, mapping_path: Path) -> pd.DataFrame:
                           "FilesScanned": len(existing)} for c, n in sorted(counts.items())])
 
 
+VIEW_COLUMNS = ["Status", "ObservedHeadTime_s", "ValidSceneTFD_s", "WindowInView_s", "MeanVisibleWindowFraction"]
+
+
 def window_in_view(events: pd.DataFrame, trial_level: pd.DataFrame, trial_aoi: pd.DataFrame,
-                   scenes: dict[str, Any], settings: dict[str, Any], mapping: pd.DataFrame,
+                   scenes: dict[str, dict[str, Any]], settings: dict[str, Any], mapping: pd.DataFrame,
                    mapping_path: Path) -> tuple[pd.DataFrame, str]:
+    """R14. Needs equirectangular geometry; images without it are reported, not computed."""
     fov = settings["fov_deg"]
-    lookups = {i: visibility_lookup(s, "Window", fov["horizontal"], fov["vertical"]) for i, s in scenes.items()
-               if s.projection_type == "equirectangular"}
+    lookups = {i: visibility_lookup(e["scene"], "Window", fov["horizontal"], fov["vertical"])
+               for i, e in scenes.items() if e["projection"] == "equirectangular"}
     primary = trial_level.loc[trial_level["IncludedPrimary"].map(is_truthy),
                               KEYS + ["AOIImageID", "WWR", "Complexity", "Block"]].astype({"AOIImageID": str})
+    if not lookups:
+        out = primary.assign(Status="not_computed_projection_not_equirectangular (set r1_models.projection_override)",
+                             Method="not_computed")
+        for column in VIEW_COLUMNS[1:] + ["WindowTFD_s", "WindowInViewShare", "WindowSelectionGivenInView"]:
+            out[column] = np.nan
+        return out, "not_computed"
     window_tfd = (trial_aoi.loc[trial_aoi["AOICategory"].eq("Window"), KEYS + ["TFD"]]
                   .assign(WindowTFD_s=lambda f: pd.to_numeric(f["TFD"], errors="coerce").fillna(0) / 1000))
     head = settings.get("head_orientation")
@@ -417,7 +479,7 @@ def window_in_view(events: pd.DataFrame, trial_level: pd.DataFrame, trial_aoi: p
         valid = events.loc[events["ValidSceneHit"].map(is_truthy)].merge(
             primary[KEYS + ["AOIImageID"]], on=KEYS, how="inner", suffixes=("_event", ""))
         for (participant, order, image), sub in valid.groupby(KEYS + ["AOIImageID"]):
-            table, scene = lookups.get(image), scenes.get(image)
+            table, scene = lookups.get(image), scenes.get(image, {}).get("scene")
             if table is None:
                 rows.append({"Participant": participant, "GlobalTrialOrder": order,
                              "Status": "projection_not_equirectangular"})
@@ -429,7 +491,7 @@ def window_in_view(events: pd.DataFrame, trial_level: pd.DataFrame, trial_aoi: p
             rows.append({"Participant": participant, "GlobalTrialOrder": order, "Status": "ok",
                          "ValidSceneTFD_s": seconds.sum(), "WindowInView_s": float(seconds[visible].sum()),
                          "MeanVisibleWindowFraction": float((seconds * fraction).sum() / seconds.sum())})
-    out = primary.merge(pd.DataFrame(rows), on=KEYS, how="left").merge(
+    out = primary.merge(pd.DataFrame(rows).reindex(columns=KEYS + VIEW_COLUMNS), on=KEYS, how="left").merge(
         window_tfd[KEYS + ["WindowTFD_s"]], on=KEYS, how="left")
     out["WindowTFD_s"] = out["WindowTFD_s"].fillna(0.0)
     denominator = "ObservedHeadTime_s" if head else "ValidSceneTFD_s"
@@ -523,9 +585,15 @@ def _run_r(config: dict[str, Any], repo_root: Path, task: str, input_path: Path,
            settings: dict[str, Any], second: str = "") -> None:
     from paper_analysis.teacher.r_runner import invoke_r
 
+    # invoke_r contract: arguments[0] = input file, arguments[1] = output directory.
     invoke_r(config["rscript"], repo_root / R_SCRIPT,
-             [task, str(input_path), str(outdir), "1" if settings["reml"] else "0",
+             [str(input_path), str(outdir), task, "1" if settings["reml"] else "0",
               str(settings["emmeans_df_method"]), second])
+    # The runner names its log and lock record after the script; keep one per task.
+    for suffix in ("execution.log", "runtime_lock.json"):
+        produced = outdir / f"{R_SCRIPT.stem}_{suffix}"
+        if produced.is_file():
+            produced.replace(outdir / f"{R_SCRIPT.stem}_{task}_{suffix}")
 
 
 def _report(outdir: Path, summary: dict[str, Any]) -> None:
@@ -561,9 +629,10 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *, r_
     questionnaire = _canonical(pd.read_csv(files["q_input"], encoding="utf-8-sig"))
 
     # Geometry (R11, R12)
-    loaded = load_scenes(config, set(trial_level["AOIImageID"].astype(str)))
-    geometry = geometry_tables(loaded, settings)
-    scenes = {image_id: scene for image_id, (scene, _) in loaded.items()}
+    scenes = load_scenes(config, set(trial_level["AOIImageID"].astype(str)))
+    geometry = geometry_tables(scenes, settings)
+    summary["geometry_projection"] = "; ".join(sorted({f"{e['projection']} ({e['projection_source']})"
+                                                       for e in scenes.values()}))
     _write(geometry["geometry"], outdir / "R11_R12_AOI_area_and_azimuth_by_image.csv")
     _write(geometry["table_check"], outdir / "R12b_table_azimuth_consistency.csv")
     summary["table_azimuth_check"] = geometry["table_check"]["Status"].iloc[0]
@@ -572,10 +641,11 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *, r_
     _write(raw_header_scan(mapping, mapping_path), outdir / "R14a_raw_head_orientation_column_scan.csv")
     view, method = window_in_view(events, trial_level, trial_aoi, scenes, settings, mapping, mapping_path)
     _write(view, outdir / "R14b_window_in_view_trial_level.csv")
-    _write(_condition_mean_table(view.loc[view["Status"].eq("ok")],
-                                 ["WindowInView_s", "WindowInViewShare", "WindowSelectionGivenInView",
-                                  "MeanVisibleWindowFraction"]).assign(Method=method),
-           outdir / "R14c_window_in_view_by_condition.csv")
+    computed = view.loc[view["Status"].eq("ok")]
+    by_condition = (_condition_mean_table(computed, ["WindowInView_s", "WindowInViewShare",
+                                                      "WindowSelectionGivenInView", "MeanVisibleWindowFraction"])
+                    if len(computed) else pd.DataFrame([{"Status": view["Status"].iloc[0] if len(view) else "no_trials"}]))
+    _write(by_condition.assign(Method=method), outdir / "R14c_window_in_view_by_condition.csv")
     summary["window_in_view_method"] = method
 
     # ExperienceGroup / Q1.4 (R15; the manuscript's "exercise-frequency group")
