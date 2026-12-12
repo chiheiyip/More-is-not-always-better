@@ -17,6 +17,7 @@ import statsmodels.api as sm
 import statsmodels.formula.api as smf
 
 from paper_analysis.utils.io import read_table, write_table
+from .patsy_frame import patsy_ready
 
 
 KEYS = ["participant_id", "scene_id"]
@@ -294,6 +295,7 @@ def _fit_gee(
         "gaussian": sm.families.Gaussian(),
         "gaussian_logit": sm.families.Gaussian(),
     }
+    work = patsy_ready(work)
     try:
         model = smf.gee(
             formula, groups="participant_id", data=work,

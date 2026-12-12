@@ -20,6 +20,7 @@ from scipy.stats import norm
 from paper_analysis.eeg.onset import load_eeg_analysis_config
 from paper_analysis.eeg.onset import build_common_qc_table, onset_qc_sample_flow
 from paper_analysis.utils.io import read_table, write_table
+from .patsy_frame import patsy_ready
 
 
 KEYS = ["participant_id", "scene_id"]
@@ -221,7 +222,7 @@ def _fit_scope(
             continue
         try:
             fit = smf.gee(
-                formula, groups="participant_id", data=work,
+                formula, groups="participant_id", data=patsy_ready(work),
                 family=sm.families.Gaussian(),
                 cov_struct=sm.cov_struct.Independence(),
             ).fit(cov_type="robust")
@@ -501,7 +502,7 @@ def _paired_outcome_data(data: pd.DataFrame, outcome: str, trim_a: float, trim_b
 
 def _fit_coefficients(data: pd.DataFrame, formula: str) -> pd.Series:
     fit = smf.gee(
-        formula, groups="participant_id", data=data,
+        formula, groups="participant_id", data=patsy_ready(data),
         family=sm.families.Gaussian(),
         cov_struct=sm.cov_struct.Independence(),
     ).fit(cov_type="robust", maxiter=100)

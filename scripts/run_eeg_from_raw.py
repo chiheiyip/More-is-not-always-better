@@ -33,8 +33,19 @@ def main() -> None:
     args = parser.parse_args()
     from paper_analysis.teacher.runtime_lock import validate_python
     from paper_analysis.teacher.native_runtime import validate_matlab
-    validate_python()
-    validate_matlab(args.matlab_command, args.eeglab_root, Path(__file__).resolve().parents[1])
+    from paper_analysis.teacher.state import StageBlockedError
+    if args.dry_run:
+        # A dry run executes nothing: it reports the Python lock instead of stopping on it, and does
+        # not start MATLAB. Execution below still requires both locks.
+        try:
+            validate_python()
+            print("python_runtime_lock: passed")
+        except StageBlockedError as exc:
+            print(f"python_runtime_lock: blocked ({exc})")
+        print("matlab_runtime_lock: not probed in a dry run; required before execution")
+    else:
+        validate_python()
+        validate_matlab(args.matlab_command, args.eeglab_root, Path(__file__).resolve().parents[1])
 
     eeg_root = Path(args.eeg_root)
     eeglab_root = Path(args.eeglab_root)
