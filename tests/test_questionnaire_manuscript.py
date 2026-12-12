@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -190,21 +191,24 @@ def _r_ready() -> bool:
 
 
 @pytest.mark.skipif(not _r_ready(), reason="R with lme4/emmeans/clubSandwich is not installed")
-def test_r_inference_produces_reconcilable_keys(tmp_path, monkeypatch):
+def test_r_inference_produces_reconcilable_keys(tmp_path, contract_r):
     _synthetic_sources(tmp_path, participants=18)
-
-    def direct_r(rscript, script, arguments, required=True):
-        subprocess.run(["Rscript", str(script), *arguments], check=True, capture_output=True)
-        return True
-
-    monkeypatch.setattr("paper_analysis.teacher.r_runner.invoke_r", direct_r)
-    manuscript = {"results": [{"key": "Fisher|ExperienceGroup_x_Gender|p", "value": "1.000"}]}
+    manuscript = {"results": [{"key": "Fisher|ExperienceGroup_x_Gender|p", "value": "1.000"},
+                              {"key": "LMM|S1|WWR75-WWR15|p_holm", "value": "0.500"}]}
     config = _config(tmp_path, manuscript, mode="none")
     config["questionnaire_manuscript"]["expected_prepared"] = {"participants": 18, "trials": 216}
     config["questionnaire_manuscript"]["bootstrap_iterations"] = 3
     config["rscript"] = "Rscript"
+    (tmp_path / "revision-library").mkdir()
+    config["revision_r_library"] = str(tmp_path / "revision-library")
     summary = stage.run(config, tmp_path / "out", REPO, phase="all", r_required=True)
     assert summary["status"] == "complete"
+    assert stage.REVISION_RLIB_ENV not in os.environ
+    clmm = pd.read_csv(tmp_path / "out" / "Q06d_clmm_ordinal_models.csv", encoding="utf-8-sig")
+    if summary["clmm_ordinal"]["status"] == "blocked_missing_package":
+        assert str(tmp_path / "revision-library") in clmm["library_paths"].item()
+    else:
+        assert summary["clmm_ordinal"]["ordinal_version"]
     keys = pd.read_csv(tmp_path / "out" / "Q_key_results_all.csv", encoding="utf-8-sig")
     names = set(keys["key"])
     for outcome in ["S1", "S5"]:
@@ -215,7 +219,27 @@ def test_r_inference_produces_reconcilable_keys(tmp_path, monkeypatch):
     complexity = contrasts.loc[contrasts["family"].eq("Complexity")]
     assert len(complexity) == 5 and (complexity["p.value.holm"] >= complexity["p.value"]).all()
     reconciliation = pd.read_csv(tmp_path / "out" / "Q09_manuscript_reconciliation.csv", encoding="utf-8-sig")
-    assert reconciliation["Status"].item() in {"match", "mismatch"}
+    assert set(reconciliation["Status"]) <= {"match", "mismatch"}
+    # The Python Holm diagnostic reproduces R's registered and all-15 families exactly.
+    from paper_analysis.revision.holm_diagnostic import adjust
+
+    p = contrasts["p.value"].rename("kenward_roger_t")
+    registered = adjust(contrasts, p, "registered_wwr_within_outcome")
+    has_family = contrasts["family"].isin(["WWR_pairwise", "Complexity", "ExperienceGroup", "Round"])
+    assert registered[has_family].to_numpy() == pytest.approx(contrasts.loc[has_family, "p.value.holm"].to_numpy())
+    wwr = contrasts["family"].eq("WWR_pairwise")
+    assert adjust(contrasts, p, "wwr_all15")[wwr].to_numpy() == pytest.approx(
+        contrasts.loc[wwr, "p.value.holm.wwr_all15"].to_numpy())
+    assert summary["holm_family_diagnostic"]["status"] == "complete"
+    diagnostic = pd.read_csv(tmp_path / "out" / "Q09b_holm_family_diagnostic.csv", encoding="utf-8-sig")
+    assert diagnostic["Registered"].sum() == 1 and (diagnostic["Total"] == 1).all()
+
+
+def test_missing_revision_library_blocks_before_r(tmp_path):
+    config = {"rscript": "Rscript", "revision_r_library": str(tmp_path / "absent"),
+              "questionnaire_manuscript": {}}
+    with pytest.raises(StageBlockedError, match="install_revision_r_packages"):
+        stage._run_r(config, tmp_path / "input.csv", tmp_path / "out", REPO)
 
 
 def test_q1_4_answers_map_to_four_levels_and_the_registered_group():

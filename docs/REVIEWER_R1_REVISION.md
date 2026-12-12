@@ -63,11 +63,19 @@ changed to obtain a match.
 | `Q07a`–`Q07c` | WWR × ExperienceGroup (Q1.4; manuscript "exercise frequency") post hoc, gender-sensitivity models, Fisher exact test |
 | `Q08a`–`Q08b` | Round/position/sequence/gender terms with Holm; conditional round-interaction models |
 | `Q09_manuscript_reconciliation.csv` | Manuscript value, computed value, tolerance, match/mismatch |
+| `Q09b_holm_family_diagnostic.csv`, `Q09c_holm_family_by_key.csv` | Which multiplicity scheme reproduces the printed adjusted p values: every `LMM|…|p_holm` target re-adjusted from the unadjusted p values under each p source (Kenward–Roger t, asymptotic z, CR2) × family (registered, all-15 WWR, same contrast across outcomes, all contrasts within outcome, Tukey within outcome, unadjusted); diagnostic only |
 | `Q10_registry_eeg_valid_check.csv` | Whether the registry EEG-valid flag still reflects the pre-No-HF cohort |
 
 Holm families follow the manuscript text: the three WWR pairwise contrasts
 within each outcome; the C0−C1, ExperienceGroup (Q1.4) and temporal terms across S1–S5.
 The all-15 WWR family is reported alongside for transparency.
+
+If some printed adjusted p values do not match, `Q09b` lists, for every
+scheme, how many of them it reproduces and which ones it misses (`Q09c` per
+key). It is a question for the authors, never a switch: Q09 and every
+`p_holm` key keep the registered family described in the Methods. Satterthwaite
+degrees of freedom are not reconstructed by the diagnostic; run the stage again
+with `"emmeans_df_method": "satterthwaite"` (a separate run directory) to test them.
 
 ### Running locally
 
@@ -75,9 +83,19 @@ The all-15 WWR family is reported alongside for transparency.
    `configs/questionnaire_manuscript.local.json` (git-ignored) and fill the
    inputs and the manuscript values exactly as printed.
 2. CLMM needs the R package `ordinal`, which is outside the registered primary
-   lock. Install it into the portable library once
-   (`scripts\portable_rscript.cmd -e "install.packages('ordinal')"`). Without it the
-   CLMM table records `blocked_missing_package`; nothing else is affected.
+   lock. Install it once into a **separate** library, so the locked library is
+   never modified:
+
+   ```powershell
+   scripts\portable_rscript.cmd scripts\install_revision_r_packages.R .r-env\revision-library
+   ```
+
+   Then set `"revision_r_library": "../.r-env/revision-library"` in the local
+   config. The analysis appends that folder *after* the locked library, so
+   lme4, Matrix, emmeans and every other locked package keep their locked
+   versions; `revision_packages_record.json` and `Q06d` record the ordinal
+   version. Without it `Q06d` records `blocked_missing_package` with the
+   library paths searched; nothing else is affected.
 3. Screen and reconstruct (no sample decision, no R):
 
    ```powershell
@@ -153,6 +171,25 @@ fixation (`gaze_centred_proxy`). This is an upper bound on window visibility
 and must be described as a proxy. Once R14a lists the head-pose columns and
 their units and zero direction are confirmed, set `head_orientation` in the
 config to compute the head-based measure.
+
+The AOI export leaves `ProjectionType` empty / `unknown`. The stage then
+computes pixel shares only (the basis the sealed enrichment used, which matches
+the manuscript's "pixels"), and the spherical shares and R14 are recorded as
+`not_computed_projection_*` instead of failing. Set
+`"r1_models": {"projection_override": "equirectangular"}` only after confirming
+that the scene images are 360° × 180° equirectangular panoramas; the override is
+refused for any image whose canvas is not 2:1, and the source of the projection
+is written next to every geometry row. No head-pose column has been found in the
+exports, so with the override R14 is the gaze-centred proxy above, not true head
+orientation.
+
+EEG inputs: `eeg_denominator_dir` may be the run root, its
+`10_eeg_denominator_sensitivity` folder, or the model folder itself (fresh
+`main_1_45`, formal No-HF `audit_models/NoHF_1_45`, or `A`/`B`/`C` of an
+eeg_denominator run). `analysis_contract.json` is looked up beside the models,
+one level up, and in `<run>/audit_models/` (formal No-HF layout); set
+`eeg_analysis_contract` only when it is elsewhere. The resolved folder and
+contract are written to the stage summary.
 
 ```powershell
 python scripts/run_reviewer_revision.py r1-models --config configs/reviewer_r1_models.local.json --dry-run

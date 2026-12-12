@@ -473,8 +473,18 @@ write_csv_utf8(bind_rows_fill(bootstrap_rows), file.path(outdir, "Q06c_cluster_b
 
 # Cumulative-link mixed models (ordinal outcomes). The ordinal package is not in
 # the registered primary lock; its absence is recorded, never silently skipped.
+# A separate revision library (PAPER_ANALYSIS_REVISION_RLIB, set by the Python
+# stage from config revision_r_library) is appended AFTER the locked library, so
+# every locked package (lme4, Matrix, emmeans, ...) still resolves to its locked
+# version and only packages absent from the lock, such as ordinal, come from it.
+revision_library <- Sys.getenv("PAPER_ANALYSIS_REVISION_RLIB", "")
+if (nzchar(revision_library)) {
+  if (!dir.exists(revision_library)) stop("Configured revision R library does not exist: ", revision_library)
+  .libPaths(c(.libPaths(), normalizePath(revision_library, winslash = "/")))
+}
+ordinal_load <- tryCatch({ loadNamespace("ordinal"); "" }, error = function(e) conditionMessage(e))
 clmm_rows <- list()
-if (requireNamespace("ordinal", quietly = TRUE)) {
+if (!nzchar(ordinal_load)) {
   ordinal_version <- as.character(utils::packageVersion("ordinal"))
   for (outcome in names(models)) {
     data <- input[is.finite(input[[outcome]]), , drop = FALSE]
@@ -517,9 +527,12 @@ if (requireNamespace("ordinal", quietly = TRUE)) {
   }
 } else {
   clmm <- data.frame(status = "blocked_missing_package",
-                     diagnostic = "R package 'ordinal' is not installed in the analysis library")
+                     diagnostic = paste0("R package 'ordinal' could not be loaded (", ordinal_load,
+                                         "); install it with scripts/install_revision_r_packages.R ",
+                                         "and set revision_r_library"),
+                     library_paths = paste(.libPaths(), collapse = "; "))
 }
-add_key("CLMM|available", as.numeric(requireNamespace("ordinal", quietly = TRUE)))
+add_key("CLMM|available", as.numeric(!nzchar(ordinal_load)))
 write_csv_utf8(clmm, file.path(outdir, "Q06d_clmm_ordinal_models.csv"))
 
 write_csv_utf8(bind_rows_fill(diagnostics), file.path(outdir, "Q05a_model_diagnostics.csv"))

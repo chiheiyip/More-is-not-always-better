@@ -1,8 +1,9 @@
 {
-  "_comment": "Copy to questionnaire_manuscript.local.json (git-ignored). Manuscript numbers stay local. Values under 'manuscript' are written exactly as printed (strings keep trailing zeros); a leading '<' or '>=' means an inequality.",
+  "_comment": "Copy to questionnaire_manuscript.local.json (git-ignored). Manuscript numbers stay local. Values under 'manuscript' are written exactly as printed (strings keep trailing zeros); a leading '<' or '>=' means an inequality. revision_r_library: folder created by scripts/install_revision_r_packages.R (e.g. ../.r-env/revision-library) holding packages outside the primary lock, currently ordinal for Q06d CLMM; it is appended after the locked library. null leaves Q06d blocked_missing_package.",
   "outputs_root": "../outputs",
   "run_id": null,
   "rscript": "../scripts/portable_rscript.cmd",
+  "revision_r_library": null,
   "questionnaire_file": "path/to/VR+EEG questionnaire raw-text export.xlsx",
   "participant_information": "path/to/participant_information.xlsx",
   "trial_order_mapping": "path/to/trial_order_mapping.xlsx",

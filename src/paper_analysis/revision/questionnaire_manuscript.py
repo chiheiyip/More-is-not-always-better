@@ -18,6 +18,7 @@ Phase ``screen`` writes Q01/Q02 only and needs no sample decision.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +48,7 @@ from paper_analysis.teacher.state import (
 from paper_analysis.utils.io import is_truthy, read_table
 
 from .experience import add_experience_level
+from .holm_diagnostic import run_diagnostic as holm_family_diagnostic
 from .response_validity import screen_responses
 from .sample_reconstruction import IPQ_ITEMS, ROUND_ITEMS, SCENE_ITEMS, reconstruct_exclusions
 from .targets import reconcile, targets_from_config
@@ -54,7 +56,8 @@ from .targets import reconcile, targets_from_config
 STAGE = "questionnaire-manuscript"
 R_SCRIPT = "analysis/r/questionnaire_manuscript_analysis.R"
 PATH_KEYS = {"questionnaire_file", "participant_information", "trial_order_mapping",
-             "outputs_root", "rscript"}
+             "outputs_root", "rscript", "revision_r_library"}
+REVISION_RLIB_ENV = "PAPER_ANALYSIS_REVISION_RLIB"
 EXCLUSION_MODES = {"explicit", "reconstructed_unique", "none"}
 
 
@@ -295,13 +298,41 @@ def _run_r(config: dict[str, Any], model_input: Path, outdir: Path, repo_root: P
     rscript = config.get("rscript")
     if not rscript:
         raise StageBlockedError("Locked R launcher must be specified in rscript")
-    invoke_r(rscript, repo_root / R_SCRIPT, [
-        str(model_input), str(outdir),
-        str(int(settings.get("bootstrap_iterations", 5000))),
-        str(int(settings.get("bootstrap_seed", 20261212))),
-        "1" if settings.get("reml", True) else "0",
-        str(settings.get("emmeans_df_method", "kenward-roger")),
-    ])
+    library = config.get("revision_r_library")
+    if library and not Path(library).is_dir():
+        raise StageBlockedError(f"revision_r_library {library} does not exist; run "
+                                "scripts/install_revision_r_packages.R first")
+    previous = os.environ.get(REVISION_RLIB_ENV)
+    if library:
+        os.environ[REVISION_RLIB_ENV] = str(Path(library).resolve())
+    else:
+        os.environ.pop(REVISION_RLIB_ENV, None)
+    try:
+        invoke_r(rscript, repo_root / R_SCRIPT, [
+            str(model_input), str(outdir),
+            str(int(settings.get("bootstrap_iterations", 5000))),
+            str(int(settings.get("bootstrap_seed", 20261212))),
+            "1" if settings.get("reml", True) else "0",
+            str(settings.get("emmeans_df_method", "kenward-roger")),
+        ])
+    finally:
+        if previous is None:
+            os.environ.pop(REVISION_RLIB_ENV, None)
+        else:
+            os.environ[REVISION_RLIB_ENV] = previous
+
+
+def _clmm_status(outdir: Path, config: dict[str, Any]) -> dict[str, Any]:
+    path = outdir / "Q06d_clmm_ordinal_models.csv"
+    if not path.is_file():
+        return {"status": "not_run"}
+    frame = pd.read_csv(path, encoding="utf-8-sig")
+    version = frame["ordinal_version"].dropna().astype(str).unique().tolist() if "ordinal_version" in frame else []
+    statuses = frame["status"].dropna().astype(str).value_counts().to_dict() if "status" in frame else {}
+    status = ("blocked_missing_package" if "blocked_missing_package" in statuses else
+              "complete" if statuses and set(statuses) == {"fit"} else "partial_fit_failures")
+    return {"status": status, "ordinal_version": version[0] if version else None,
+            "row_status_counts": statuses, "revision_r_library": config.get("revision_r_library")}
 
 
 def _r_keys(outdir: Path) -> dict[str, float]:
@@ -333,6 +364,19 @@ def _report(outdir: Path, summary: dict[str, Any], reconciliation: pd.DataFrame 
             for row in mismatches.itertuples():
                 computed = "" if row.Computed is None or pd.isna(row.Computed) else f"{row.Computed:.6g}"
                 lines.append(f"| {row.Key} | {row.ManuscriptValue} | {computed} | {row.Status} |")
+    clmm = summary.get("clmm_ordinal")
+    if clmm:
+        lines.append(f"- Q06d 有序混合模型（ordinal::clmm）：{clmm['status']}"
+                     + (f"；ordinal {clmm['ordinal_version']}" if clmm.get("ordinal_version") else
+                        "；请运行 scripts/install_revision_r_packages.R 并设置 revision_r_library"))
+    holm = summary.get("holm_family_diagnostic", {})
+    if holm.get("status") == "complete":
+        lines += ["", "## Q09b Holm 校正族诊断", "",
+                  f"- 登记的校正族（WWR 在每个结局内 3 个比较，KR df）：{holm['registered_matched']}/{holm['total']} 吻合",
+                  f"- 吻合最多的方案：{holm['best_variant']}（{holm['best_matched']}/{holm['total']}）",
+                  "- 全部吻合的方案：" + ("、".join(holm["fully_matching_variants"]) or "无"),
+                  "- 诊断仅供与作者核对原稿的校正口径；Q09 主核对仍使用论文方法部分所述的登记校正族。",
+                  "- Satterthwaite df 需将 emmeans_df_method 设为 satterthwaite 后单独重跑 R。"]
     lines += ["", "核对只确认仓库结果是否与论文为同一分析；没有为了吻合而调整任何分析设定。"]
     path = outdir / "Q00_questionnaire_manuscript_report.md"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -417,12 +461,15 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *,
         if r_required:
             _run_r(config, model_input_path, outdir, repo_root)
             computed.update(_r_keys(outdir))
+            summary["clmm_ordinal"] = _clmm_status(outdir, config)
         targets = targets_from_config(manuscript)
         reconciliation = reconcile(targets, computed)
         if not r_required:
             r_only = reconciliation["Status"].eq("missing_computed_value") & ~reconciliation["Key"].str.startswith(("Sample|", "Desc|"))
             reconciliation.loc[r_only, "Status"] = "not_run_r_skipped"
         _write(reconciliation, outdir / "Q09_manuscript_reconciliation.csv")
+        summary["holm_family_diagnostic"] = (holm_family_diagnostic(outdir, targets) if r_required
+                                             else {"status": "not_run_r_skipped"})
         pd.DataFrame(sorted(computed.items()), columns=["key", "value"]).to_csv(
             outdir / "Q_key_results_all.csv", index=False, encoding="utf-8-sig")
     summary["status"] = "complete" if phase == "all" and r_required else (
@@ -433,6 +480,8 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *,
         fingerprint=stage_fingerprint(STAGE, {k: v for k, v in settings.items()}, inputs),
         config_path=config["_config_path"], arguments={"phase": phase, "r_required": r_required},
         repo_root=repo_root,
-        extra={"status": summary["status"], "r_script_sha256": file_sha256(repo_root / R_SCRIPT)},
+        extra={"status": summary["status"], "r_script_sha256": file_sha256(repo_root / R_SCRIPT),
+               "clmm_ordinal": summary.get("clmm_ordinal"),
+               "holm_family_diagnostic": summary.get("holm_family_diagnostic")},
     )
     return summary
