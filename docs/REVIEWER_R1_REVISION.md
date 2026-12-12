@@ -101,3 +101,37 @@ python scripts/run_reviewer_revision.py r1-evidence --config configs/reviewer_r1
 
 `--skip-r` writes the Python tables only (R01, R03, R04, R06, R07 and the
 sealed rows of R05b).
+
+## Batch 2 — within-person, viewing-geometry and sensitivity evidence
+
+`r1-models` needs a completed batch 0 run (`questionnaire_manuscript_dir`,
+for `Q05_model_input.csv`) and the AOI mapping. Every refit is first checked
+against the sealed coefficients (`R10d_R13e_refit_reproduction_check.csv`: the eye
+LMMs vs `12_CR2_robust_results.csv`, the first-round fits vs
+`14_block1_sensitivity_models.csv`, family B on the sealed area basis vs
+`10_familyB_primary_models.csv`, the questionnaire vs batch 0 `Q05b`). If any
+check fails, the contrast tables are renamed `WITHHELD_*` and the stage stops.
+
+| Output | Reviewer point | Content |
+|---|---|---|
+| `R06e`–`R06h` | R1-6 tracking-failure bias | Inclusion (logistic GLMM) and valid-tracking ratio (LMM) on WWR × Complexity, round, position and sequence; likelihood-ratio tests per design term; marginal means by condition × round |
+| `R08a`–`R08d` | R1-2 S3 vs gaze within person | S3 on Table / Window Share split into within-person (trial − own mean) and between-person (own mean − grand mean) parts, per 10 percentage points, controlling WWR × Complexity and the registered covariates; random-slope, random-intercept and within-condition (round-to-round) variants; CR2 tests; repeated-measures correlation |
+| `R10a`–`R10d` | R1-6 first round only | WWR pairwise and C1 − C0 contrasts with 95% CI for the six eye outcomes and S1–S5, full sample vs round 1 (Block term dropped) |
+| `R11_R12_*`, `R12b` | R1-3 projection, direction, area | Per image and AOI: pixel share, cos-latitude spherical share, solid angle, centroid azimuth / elevation, azimuth extent, share inside the forward field at onset, nearest angle from forward; consistency of the table position across images |
+| `R13*` | R1-3 area basis | Which basis the sealed enrichment used (checked against the sealed areas); family B models and the sealed WWR post hoc under both bases |
+| `R14a`–`R14c` | R1-3 window visible vs selected | Scan of raw headers for head-pose columns; window-in-view time, the share of that time spent fixating the window, and the visible window fraction by condition |
+| `R15a`–`R15b` | R2 exercise frequency | Every exercise-frequency term across eye, EEG and questionnaire outputs with CI and q; exercise group × sequence / sex counts per sample |
+
+Geometry convention: azimuth 0 is the panorama centre, which is the
+participant's forward direction at onset; positive azimuth is to the right.
+The forward field is an azimuth × elevation window (default 110° × 90°,
+configurable). Without head-pose data, R14 centres that window on each
+fixation (`gaze_centred_proxy`). This is an upper bound on window visibility
+and must be described as a proxy. Once R14a lists the head-pose columns and
+their units and zero direction are confirmed, set `head_orientation` in the
+config to compute the head-based measure.
+
+```powershell
+python scripts/run_reviewer_revision.py r1-models --config configs/reviewer_r1_models.local.json --dry-run
+python scripts/run_reviewer_revision.py r1-models --config configs/reviewer_r1_models.local.json
+```

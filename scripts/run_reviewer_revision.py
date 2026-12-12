@@ -8,6 +8,8 @@ stage method fingerprints, and therefore result reuse, are unaffected.
         --config configs/questionnaire_manuscript.local.json --phase screen
     python scripts/run_reviewer_revision.py r1-evidence \
         --config configs/reviewer_r1_revision.local.json
+    python scripts/run_reviewer_revision.py r1-models \
+        --config configs/reviewer_r1_models.local.json
 """
 from __future__ import annotations
 
@@ -50,12 +52,23 @@ def _parser() -> argparse.ArgumentParser:
     evidence.add_argument("--skip-r", action="store_true",
                           help="Python tables only; no share-model contrasts or total-power models")
     evidence.add_argument("--dry-run", action="store_true")
+    models = commands.add_parser(
+        "r1-models",
+        help="Reviewer 1 within-person, area-basis, viewing-geometry and first-round evidence (R06e-R15).")
+    models.add_argument("--config", required=True, type=Path)
+    models.add_argument("--outdir", type=Path,
+                        help="New directory; default outputs_root/revision_runs/<run-id>/reviewer_r1_models")
+    models.add_argument("--run-id")
+    models.add_argument("--skip-r", action="store_true",
+                        help="Python tables only (geometry, window in view, R08d, R15); no mixed models")
+    models.add_argument("--dry-run", action="store_true")
     return parser
 
 
 STAGES = {
     "questionnaire-manuscript": ("paper_analysis.revision.questionnaire_manuscript", "questionnaire_manuscript"),
     "r1-evidence": ("paper_analysis.revision.r1_evidence", "reviewer_r1_evidence"),
+    "r1-models": ("paper_analysis.revision.r1_models", "reviewer_r1_models"),
 }
 
 
