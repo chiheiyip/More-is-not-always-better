@@ -6,6 +6,8 @@ stage method fingerprints, and therefore result reuse, are unaffected.
 
     python scripts/run_reviewer_revision.py questionnaire-manuscript \
         --config configs/questionnaire_manuscript.local.json --phase screen
+    python scripts/run_reviewer_revision.py r1-evidence \
+        --config configs/reviewer_r1_revision.local.json
 """
 from __future__ import annotations
 
@@ -38,27 +40,48 @@ def _parser() -> argparse.ArgumentParser:
     questionnaire.add_argument("--skip-r", action="store_true",
                                help="Write Python outputs only; R-dependent reconciliation rows are marked not run")
     questionnaire.add_argument("--dry-run", action="store_true")
+    evidence = commands.add_parser(
+        "r1-evidence",
+        help="Reviewer 1 eye/EEG descriptive and companion evidence from sealed outputs (R00-R09).")
+    evidence.add_argument("--config", required=True, type=Path)
+    evidence.add_argument("--outdir", type=Path,
+                          help="New directory; default outputs_root/revision_runs/<run-id>/reviewer_r1_evidence")
+    evidence.add_argument("--run-id")
+    evidence.add_argument("--skip-r", action="store_true",
+                          help="Python tables only; no share-model contrasts or total-power models")
+    evidence.add_argument("--dry-run", action="store_true")
     return parser
+
+
+STAGES = {
+    "questionnaire-manuscript": ("paper_analysis.revision.questionnaire_manuscript", "questionnaire_manuscript"),
+    "r1-evidence": ("paper_analysis.revision.r1_evidence", "reviewer_r1_evidence"),
+}
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    from paper_analysis.revision import questionnaire_manuscript as stage
+    import importlib
+
+    module, folder = STAGES[args.command]
+    stage = importlib.import_module(module)
+    phase = getattr(args, "phase", "all")
 
     config = stage.load_config(args.config)
     run_id = args.run_id or config.get("run_id") or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     outputs_root = Path(config.get("outputs_root") or REPO_ROOT / "outputs")
-    outdir = (args.outdir or outputs_root / "revision_runs" / str(run_id) / "questionnaire_manuscript").resolve()
-    needs_r = args.phase == "all" and not args.skip_r
+    outdir = (args.outdir or outputs_root / "revision_runs" / str(run_id) / folder).resolve()
+    needs_r = phase == "all" and not args.skip_r
     try:
         checks = stage.preflight(config)
         from paper_analysis.teacher.runtime_lock import validate_analysis
         checks["runtime_lock"] = validate_analysis(config, require_r=needs_r)
         if args.dry_run:
-            print(json.dumps({"outdir": str(outdir), "phase": args.phase, "r_required": needs_r, **checks},
+            print(json.dumps({"outdir": str(outdir), "phase": phase, "r_required": needs_r, **checks},
                              ensure_ascii=False, indent=2, default=str))
             return 0
-        summary = stage.run(config, outdir, REPO_ROOT, phase=args.phase, r_required=needs_r)
+        options = {"phase": phase} if args.command == "questionnaire-manuscript" else {}
+        summary = stage.run(config, outdir, REPO_ROOT, r_required=needs_r, **options)
     except StageBlockedError as exc:
         print(f"BLOCKED: {exc}", file=sys.stderr)
         return 2

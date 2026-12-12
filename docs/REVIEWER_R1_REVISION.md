@@ -73,3 +73,31 @@ The all-15 WWR family is reported alongside for transparency.
 
 Each run writes to a new `revision_runs/<run-id>/questionnaire_manuscript`
 directory; a non-empty directory is never overwritten.
+
+## Batch 1 — Reviewer 1 eye-tracking and EEG evidence
+
+`r1-evidence` reads the sealed teacher-run eye stage 2 directory and the formal
+`10_eeg_denominator_sensitivity` directory. Descriptives use participant ×
+condition means, then condition means with t-based 95% CIs (the manuscript's
+Fig. 7 convention).
+
+| Output | Reviewer point | Content |
+|---|---|---|
+| `R01a`–`R01d` | fixation time in seconds | Table/Window/Equipment/Background/off-stimulus fixation seconds and shares by condition; QA that seconds ÷ valid-scene seconds reproduces the sealed shares |
+| `R02a`–`R02e` | Table Share WWR differences with CI | Refit of the sealed ordered-beta models (stops if coefficients are not reproduced, R02e); WWR pairwise contrasts marginally and within C0/C1 on the logit and inverse-logit scales, LMM companion on the proportion scale, CR2/HTZ contrasts; Holm within each set of three |
+| `R03a`–`R03b` | zero-window trials | Trials with no window fixation (log Window Enrichment undefined) by condition × round; N of every model |
+| `R04` | total power definition | Total 1–45 Hz power = absolute ÷ relative band power; the stage stops if theta/alpha/beta disagree (> 1e-8) |
+| `R05a`–`R05b` | is occipital theta driven by the denominator | log10 total power through the production `eeg_audit.R` (unchanged) and the same CR2 factor tests; occipital theta C1−C0 on the relative, log10-absolute and log10-total scales per onset trim. Labelled post hoc; the total-power rows belong to no registered family and have no joint q |
+| `R06a`–`R06d` | eye-data retention | Registered / retained trials by condition × round and exclusion reason |
+| `R07` | sequence balance | Participants per order group for eye, EEG common-QC and (if given) the questionnaire sample |
+| `R09` | — | Reconciliation with the manuscript (46/434; Fig. 7 shares; Table 6 occipital theta; 43/488) |
+
+Run:
+
+```powershell
+python scripts/run_reviewer_revision.py r1-evidence --config configs/reviewer_r1_revision.local.json --dry-run
+python scripts/run_reviewer_revision.py r1-evidence --config configs/reviewer_r1_revision.local.json
+```
+
+`--skip-r` writes the Python tables only (R01, R03, R04, R06, R07 and the
+sealed rows of R05b).
