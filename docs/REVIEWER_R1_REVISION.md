@@ -158,6 +158,7 @@ Fig. 7 convention).
 | `R04` | total power definition | Total 1–45 Hz power = absolute ÷ relative band power; the stage stops if theta/alpha/beta disagree (> 1e-8) |
 | `R05a`–`R05b` | is occipital theta driven by the denominator | log10 total power through the production `eeg_audit.R` (unchanged) and the same CR2 factor tests; occipital theta C1−C0 on the relative, log10-absolute and log10-total scales per onset trim. Labelled post hoc; the total-power rows belong to no registered family and have no joint q |
 | `R06a`–`R06d` | eye-data retention | Registered / retained trials by condition × round and exclusion reason |
+| `R06t` | R1-6 tracking quality within retained trials | Valid tracking ratio, recording duration and valid-scene fixation time (mean, SD, median, quartiles, range) by condition × round for retained trials; the ratio alone for trials not retained. Retention cannot show tracking loss inside a retained trial; this table can |
 | `R07` | sequence balance | Participants per order group for eye, EEG common-QC and (if given) the questionnaire sample |
 | `R09` | — | Reconciliation with the manuscript (46/434; Fig. 7 shares; Table 6 occipital theta; 43/488) |
 
@@ -199,12 +200,23 @@ because that refit has nothing to be verified against.
 | Output | Reviewer point | Content |
 |---|---|---|
 | `R06e`–`R06h` | R1-6 tracking-failure bias | Inclusion (logistic GLMM) and valid-tracking ratio (LMM) on WWR × Complexity, round, position and sequence; likelihood-ratio tests per design term; marginal means by condition × round |
+| `R08f`–`R08h` | R1-2 matching audit | Every unmatched questionnaire or eye record with its reason; S3 distribution for all questionnaire trials vs matched trials; per participant: matched trials, S3 mean / SD / range, and whether S3 varies within the person at all |
 | `R08a`–`R08d` | R1-2 S3 vs gaze within person | S3 on Table / Window Share split into within-person (trial − own mean) and between-person (own mean − grand mean) parts, per 10 percentage points, controlling WWR × Complexity and the registered covariates; random-slope, random-intercept and within-condition (round-to-round) variants; CR2 tests; repeated-measures correlation |
 | `R10a`–`R10d` | R1-6 first round only | WWR pairwise and C1 − C0 contrasts with 95% CI for the six eye outcomes and S1–S5, full sample vs round 1 (Block term dropped) |
+| `R10g` | R1-6 first round only | CR2 tests (Satterthwaite df, 95% CI) of every fixed effect of the full and round-1 eye LMMs |
+| `R10h` | R1-6 first round only | The 14 Table 2 effects, each in three layers kept apart: sealed full-sample ordered-beta (logit scale, likelihood Wald CI), LMM model-based CI, LMM CR2 CI; full sample vs round 1. No round-1 ordered-beta model was part of the conducted analysis, and none is fitted (rows say `not_fitted`). The effect list is `r1_models.table2_effects` and can be overridden in the config |
 | `R11_R12_*`, `R12b` | R1-3 projection, direction, area | Per image and AOI: pixel share, cos-latitude spherical share, solid angle, centroid azimuth / elevation, azimuth extent, share inside the forward field at onset, nearest angle from forward; consistency of the table position across images |
 | `R13*` | R1-3 area basis | Which basis the sealed enrichment used (checked against the sealed areas); family B models and the sealed WWR post hoc under both bases |
 | `R14a`–`R14c` | R1-3 window visible vs selected | Scan of raw headers for head-pose columns; window-in-view time, the share of that time spent fixating the window, and the visible window fraction by condition |
 | `R15a`–`R15c` | R2 exercise frequency (= `ExperienceGroup`, Q1.4) | Every `ExperienceGroup` main and interaction term across eye, EEG and questionnaire outputs with CI and q; group × sequence / sex counts per sample; per-participant consistency of the group across modalities (stops on conflict). Q1.5 is not used |
+
+Primary R1-2 model: the random-intercept model of R08b (within- and
+between-person parts, CR2 tests). It is designated here before the real-data
+run. With about ten matched trials per person, a random slope for the
+within-person part is often singular or poorly estimated. The CR2 standard
+errors already protect the fixed within-person slope against slope variation
+that the model omits. The random-slope and within-condition variants are
+sensitivity analyses. The within-person slope is reported whatever its sign.
 
 ### Additional exploratory checks
 
@@ -254,3 +266,47 @@ contract are written to the stage summary.
 python scripts/run_reviewer_revision.py r1-models --config configs/reviewer_r1_models.local.json --dry-run
 python scripts/run_reviewer_revision.py r1-models --config configs/reviewer_r1_models.local.json
 ```
+
+## Supervisor package (`teacher-package`)
+
+`teacher-package` turns one completed run of `all` into the folder layout of the
+supervisor's Stage 1 command package (`BAE_Revision/`). It reads only the stage
+outputs of that run; it recomputes no statistic. The default destination is
+`BAE_Revision/<run-id>` beside `revision_runs/`, so it stays under the
+git-ignored outputs root. An existing non-empty folder is never overwritten.
+
+```powershell
+python scripts/run_reviewer_revision.py teacher-package --run outputs/revision_runs/<run-id> `
+    --models-config configs/reviewer_r1_models.local.json --rules <Command 00 text>.md
+```
+
+`--models-config` is needed only for the AOI overlay (Step02 Fig03); without it
+that figure is reported as Blocked. `--rules` copies the supervisor's Command 00
+text to `REVISION_RULES.md`; that text is not stored in this repository.
+
+| Folder | Reviewer point | Sources |
+|---|---|---|
+| `Step01_Absolute_TFD` | R1-1 | R01a–R01d, R06t, R09 |
+| `Step02_AOI_Audit` | R1-3 | R11_R12, R03a–b, R01b zero counts, R13b / R13 QA, R14a, AOI masks |
+| `Step03_EyeTracking_QC` | R1-6 | R06a–R06d, R06t, R07, R07b |
+| `Step04_First_Round` | R1-6 | R10a–R10d, R10g, R10h |
+| `Step05_Subjective_Gaze_Matching` | R1-2 (data preparation only) | R08 input, R08f–R08h, R15d, Q03 |
+| `Beyond_Stage1` | model-based answers for the supervisor's decision | R02b–c, R04, R05b, R08b, R08e, R10g (Block and position terms), R06e, R15a–b |
+
+Each step has one workbook (data and statistics sheets, one `FigXX_Data` sheet per
+figure, `Data_Dictionary`, `Audit_Log` with the SHA-256 of every source file and
+the repository commit), a bilingual report (English first), a standalone script
+per figure that reads only its workbook sheet and writes SVG, PDF and 600 dpi PNG,
+`README.md` and `STATUS.md`. A missing source makes the affected sheet and figure
+`Blocked` with the reason; nothing is filled in. The top level holds
+`Input_Inventory.xlsx` (input hashes with paths relative to their common root),
+`REVISION_RULES.md`, `Author_Writing_Notes.md` (suggested wording, each with its
+basis and risk) and `ACCEPTANCE_CHECKLIST.md`, which also lists participant codes
+that look like names.
+
+Deliberately not exported (low value for the revision, or misleading): bootstrap
+and paired descriptive differences that duplicate the model contrasts, equipment
+zero counts, AOI vertex tables, a new round-1 ordered-beta fit, the gaze-centred
+visibility proxy (it makes "in view" follow "looked at"), R10e, R03c and R01e.
+Seconds are descriptive only: seconds = tracked time × share, so a difference in
+tracking loss moves seconds without any change in where people looked.

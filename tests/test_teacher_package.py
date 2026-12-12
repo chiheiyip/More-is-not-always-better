@@ -1,0 +1,132 @@
+"""Supervisor package export (BAE_Revision) from a revision run, without recomputation."""
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import openpyxl
+import pandas as pd
+import pytest
+
+import test_reviewer_r1_evidence as evidence_fixture
+import test_reviewer_r1_models as models_fixture
+from paper_analysis.revision import r1_evidence, r1_models, teacher_package
+from paper_analysis.revision.r1_models import table2_effects
+from paper_analysis.teacher.state import StageBlockedError
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def _lmm_table2(models_dir: Path) -> None:
+    """An R10h with the LMM layers only: the sealed ordered-beta table is absent."""
+    rows = []
+    for model, shift in (("eye_full", 0.0), ("eye_first_round", 0.01)):
+        for outcome, term, estimate in (("WindowShare", "WWRWWR75", 0.12), ("TableShare", "ComplexityC1", -0.02)):
+            rows.append({"outcome": outcome, "model": model, "term": term, "estimate": estimate + shift,
+                         "std.error": 0.02, "conf.low": estimate + shift - 0.04, "conf.high": estimate + shift + 0.04,
+                         "p.value": 0.01})
+    fixed = pd.DataFrame(rows)
+    cr2 = fixed.drop(columns=["conf.low", "conf.high"]).assign(df=15.0, ci_low=fixed["estimate"] - 0.05,
+                                                              ci_high=fixed["estimate"] + 0.05)
+    diagnostics = pd.DataFrame([{"outcome": o, "model": m, "n": n, "participants": 18}
+                                for o in ("WindowShare", "TableShare")
+                                for m, n in (("eye_full", 150), ("eye_first_round", 75))])
+    effects = [("WindowShare", ("WWR75",)), ("TableShare", ("C1",))]
+    table2_effects(fixed, cr2, diagnostics, None, effects).to_csv(
+        models_dir / "R10h_table2_effects_full_vs_first_round.csv", index=False)
+
+
+@pytest.fixture(scope="module")
+def run_root(tmp_path_factory):
+    base = tmp_path_factory.mktemp("teacher_package")
+    run = base / "run"
+    (base / "e").mkdir()
+    (base / "m").mkdir()
+    r1_evidence.run(r1_evidence.load_config(evidence_fixture._sources(base / "e")), run / "reviewer_r1_evidence",
+                    REPO, r_required=False)
+    config = r1_models.load_config(models_fixture._sources(base / "m"))
+    r1_models.run(config, run / "reviewer_r1_models", REPO, r_required=False)
+    _lmm_table2(run / "reviewer_r1_models")
+    (run / "questionnaire_manuscript").mkdir()
+    shutil.copy(Path(config["questionnaire_manuscript_dir"]) / "Q05_model_input.csv", run / "questionnaire_manuscript")
+    geometry = pd.read_csv(run / "reviewer_r1_models" / "R11_R12_AOI_area_and_azimuth_by_image.csv",
+                           encoding="utf-8-sig")
+    scenes = r1_models.load_scenes(config, sorted(geometry["AOIImageID"].astype(str).unique()))
+    return run, scenes
+
+
+def test_package_is_built_from_run_outputs_and_names_what_is_missing(run_root, tmp_path):
+    run, scenes = run_root
+    out = tmp_path / "BAE_Revision"
+    rules = tmp_path / "rules.md"
+    rules.write_text("# Command 00\n", encoding="utf-8")
+    summary = teacher_package.export(run, out, scenes=scenes, rules=rules, repo_commit="abc123")
+    steps = {s["Step"]: s for s in summary["steps"]}
+    assert summary["status"] == "partial"
+    assert steps["Step01_Absolute_TFD"]["Status"] == "Completed"
+    assert steps["Step03_EyeTracking_QC"]["Status"] == "Completed"
+    # Without the R contrasts or the questionnaire stage, exactly those items are blocked.
+    assert steps["Step02_AOI_Audit"]["Blocked"] == "sheet Enrichment_Contrasts"
+    assert steps["Step05_Subjective_Gaze_Matching"]["Blocked"] == "sheet Questionnaire_Sample"
+    assert "figure Fig01" in steps["Step04_First_Round"]["Blocked"]          # ordered-beta table absent
+    assert "figure Fig02" not in steps["Step04_First_Round"]["Blocked"]      # CR2 layer present
+
+    step1 = out / "Step01_Absolute_TFD"
+    for fid in ("Fig01", "Fig02", "Fig03"):
+        assert (step1 / "Scripts" / f"{fid}.py").is_file()
+        for ext in ("svg", "pdf", "png"):
+            assert (step1 / "Figures" / f"{fid}.{ext}").stat().st_size > 0
+    assert (step1 / "01_Absolute_TFD_Report.docx").is_file()
+    assert "Overall: Completed" in (step1 / "STATUS.md").read_text(encoding="utf-8")
+
+    book = openpyxl.load_workbook(step1 / "01_Absolute_TFD.xlsx")
+    assert book.sheetnames[-2:] == ["Data_Dictionary", "Audit_Log"]
+    assert all(ws.freeze_panes == "A2" and ws.auto_filter.ref for ws in book)
+    fig1 = pd.read_excel(step1 / "01_Absolute_TFD.xlsx", sheet_name="Fig01_Data")
+    shares = fig1.loc[fig1["Panel"].eq("share_100pct")].groupby(["WWR", "Complexity"])["Mean"].sum()
+    assert (shares - 1).abs().max() < 1e-9                                   # a common sample per panel
+    trials = pd.read_excel(step1 / "01_Absolute_TFD.xlsx", sheet_name="Trial_Data")
+    sealed = pd.read_csv(run / "reviewer_r1_evidence" / "R01b_fixation_seconds_trial_level.csv", encoding="utf-8-sig")
+    assert len(trials) == len(sealed)
+    audit = pd.read_excel(step1 / "01_Absolute_TFD.xlsx", sheet_name="Audit_Log")
+    assert audit["SHA256"].notna().any() and audit["RepositoryCommit"].eq("abc123").all()
+
+    effects = pd.read_excel(out / "Step04_First_Round" / "04_First_Round.xlsx", sheet_name="Fig01_Data")
+    assert effects["Status"].item().startswith("Blocked: no estimated effect in this layer")
+    flow = pd.read_excel(out / "Step05_Subjective_Gaze_Matching" / "05_Subjective_Gaze_Matching.xlsx",
+                         sheet_name="Fig01_Data")
+    matched = pd.read_csv(run / "reviewer_r1_models" / "R08_input_S3_eye_trials.csv", encoding="utf-8-sig")
+    assert flow["Trials"].tolist()[-1] == len(matched)
+    assert flow["Trials"].tolist()[-1] <= flow["Trials"].tolist()[1]
+    assert any((out / "Step02_AOI_Audit" / "Assets").rglob("mask_Window.png"))
+    assert (out / "REVISION_RULES.md").read_text(encoding="utf-8") == "# Command 00\n"
+    for name in ("Author_Writing_Notes.md", "ACCEPTANCE_CHECKLIST.md", "Input_Inventory.xlsx"):
+        assert (out / name).is_file()
+    inventory = pd.read_excel(out / "Input_Inventory.xlsx", sheet_name="Inputs")
+    assert not inventory["RelativePath"].dropna().astype(str).str.startswith("/").any()
+
+
+def test_existing_package_is_not_overwritten(run_root, tmp_path):
+    run, _ = run_root
+    out = tmp_path / "pkg"
+    out.mkdir()
+    (out / "keep.txt").write_text("x", encoding="utf-8")
+    with pytest.raises(StageBlockedError, match="protected"):
+        teacher_package.export(run, out)
+    assert (out / "keep.txt").read_text(encoding="utf-8") == "x"
+
+
+def test_without_scenes_the_overlay_is_blocked_not_faked(run_root, tmp_path):
+    run, _ = run_root
+    summary = teacher_package.export(run, tmp_path / "pkg")
+    step2 = next(s for s in summary["steps"] if s["Step"] == "Step02_AOI_Audit")
+    assert "figure Fig03" in step2["Blocked"]
+    assert not (tmp_path / "pkg" / "Step02_AOI_Audit" / "Figures" / "Fig03.png").exists()
+
+
+def test_name_like_participant_codes_are_flagged(tmp_path):
+    folder = tmp_path / "run" / "reviewer_r1_evidence"
+    folder.mkdir(parents=True)
+    pd.DataFrame({"Participant": ["张三", "P02"]}).to_csv(folder / "R06d_eye_trial_status.csv", index=False)
+    warnings = teacher_package._id_check(teacher_package.Source(tmp_path / "run"))
+    assert len(warnings) == 1 and "R06d" in warnings[0]

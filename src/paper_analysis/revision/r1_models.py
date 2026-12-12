@@ -88,6 +88,7 @@ def _files(config: dict[str, Any]) -> dict[str, Path]:
         "trial_aoi": eye / "05_trial_AOI_level_data.xlsx",
         "trial_level": eye / "06_trial_level_eye_tracking_data.xlsx",
         "model_input": eye / "eye_stage2_model_input.csv",
+        "family_a": eye / "09_familyA_primary_models.csv",
         "family_b": eye / "10_familyB_primary_models.csv",
         "cr2": eye / "12_CR2_robust_results.csv",
         "block1": eye / "14_block1_sensitivity_models.csv",
@@ -104,7 +105,7 @@ def _files(config: dict[str, Any]) -> dict[str, Path]:
     return files
 
 
-OPTIONAL = {"exclusions", "q_fixed", "q_omnibus", "q_posthoc", "eeg_factors", "eeg_trim0"}
+OPTIONAL = {"exclusions", "family_a", "q_fixed", "q_omnibus", "q_posthoc", "eeg_factors", "eeg_trim0"}
 
 
 def preflight(config: dict[str, Any], *, pending_questionnaire: bool = False) -> dict[str, Any]:
@@ -341,6 +342,150 @@ def within_s3_input(trial_level: pd.DataFrame, questionnaire: pd.DataFrame) -> t
                         "p": float(2 * t.sf(abs(tstat), dof)) if np.isfinite(tstat) else np.nan,
                         "Note": "S3 and share both centred on each participant's mean (Bakdash & Marusich rmcorr)"})
     return merged, pd.DataFrame(summary)
+
+
+def s3_matching_audit(trial_level: pd.DataFrame, questionnaire: pd.DataFrame,
+                      matched: pd.DataFrame) -> dict[str, pd.DataFrame]:
+    """R08f-h: who and what could not be matched, and how much S3 varies within a person.
+
+    Matching is by participant and global trial order only (never by row position);
+    design agreement on matched trials is enforced in within_s3_input.
+    """
+    eye = trial_level.loc[trial_level["IncludedPrimary"].map(is_truthy), KEYS + ["WWR", "Complexity"]]
+    q = questionnaire[KEYS + [c for c in ("WWR", "Complexity", "S3") if c in questionnaire]].copy()
+    q["S3"] = pd.to_numeric(q["S3"], errors="coerce")
+    eye_people, q_people = set(eye["Participant"]), set(q["Participant"])
+    keys = set(map(tuple, matched[KEYS].to_numpy()))
+    rows = []
+    for _, row in q.iterrows():
+        if (row["Participant"], row["GlobalTrialOrder"]) in keys:
+            continue
+        reason = ("S3 missing" if not np.isfinite(row["S3"]) else
+                  "participant not in primary eye sample" if row["Participant"] not in eye_people else
+                  "trial not retained by eye QC")
+        rows.append({"Side": "questionnaire_only", **{k: row[k] for k in KEYS + ["WWR", "Complexity"]},
+                     "Reason": reason})
+    for _, row in eye.iterrows():
+        if (row["Participant"], row["GlobalTrialOrder"]) in keys:
+            continue
+        reason = ("participant not in questionnaire sample" if row["Participant"] not in q_people else
+                  "no questionnaire row or S3 missing for this trial")
+        rows.append({"Side": "eye_only", **{k: row[k] for k in KEYS + ["WWR", "Complexity"]}, "Reason": reason})
+    unmatched = pd.DataFrame(rows, columns=["Side", *KEYS, "WWR", "Complexity", "Reason"])
+
+    distribution = []
+    for sample, values in (("questionnaire_all", q["S3"]), ("matched_eye_trials", matched["S3"])):
+        values = pd.to_numeric(values, errors="coerce").dropna()
+        for score in range(1, 8):
+            count = int(values.eq(score).sum())
+            distribution.append({"Sample": sample, "S3": score, "Trials": count,
+                                 "Percent": 100 * count / len(values) if len(values) else np.nan})
+    people = []
+    all_mean = q.groupby("Participant")["S3"].agg(["mean", "count"])
+    for person, sub in matched.groupby("Participant"):
+        values = pd.to_numeric(sub["S3"], errors="coerce")
+        people.append({"Participant": person, "MatchedTrials": len(sub),
+                       "S3_MeanMatched": values.mean(), "S3_SDMatched": values.std(ddof=1) if len(sub) > 1 else np.nan,
+                       "S3_Range": values.max() - values.min(), "S3_DistinctValues": int(values.nunique()),
+                       "S3_MeanAllQuestionnaireTrials": all_mean["mean"].get(person, np.nan),
+                       "QuestionnaireTrialsWithS3": int(all_mean["count"].get(person, 0)),
+                       "NoWithinPersonVariation": bool(values.nunique() <= 1),
+                       "SingleMatchedTrial": len(sub) == 1})
+    return {"unmatched": unmatched, "distribution": pd.DataFrame(distribution), "participants": pd.DataFrame(people)}
+
+
+# Effects listed for the manuscript's Table 2 (outcome, factor levels of the term). Verify
+# against the submitted Table 2; override with r1_models.table2_effects.
+TABLE2_EFFECTS = [
+    ("WindowShare", ("WWR45",)), ("WindowShare", ("WWR75",)), ("WindowShare", ("WWR45", "C1")),
+    ("TableShare", ("C1",)), ("TableShare", ("WWR75", "C1")), ("TableShare", ("WWR75", "Low")),
+    ("RawCompetition", ("C1",)), ("RawCompetition", ("WWR45",)), ("RawCompetition", ("WWR75",)),
+    ("RawCompetition", ("WWR75", "C1")), ("RawCompetition", ("WWR75", "Low")),
+    ("LogTableEnrichment", ("C1",)), ("LogTableEnrichment", ("WWR75", "C1")),
+    ("LogWindowEnrichment", ("WWR75",)),
+]
+_PREFIXES = ("ExperienceGroup", "Complexity", "Gender", "WWR")
+
+
+def _term_levels(term: str) -> frozenset:
+    parts = []
+    for part in str(term).split(":"):
+        for prefix in _PREFIXES:
+            if part.startswith(prefix) and len(part) > len(prefix):
+                part = part[len(prefix):]
+                break
+        parts.append(part)
+    return frozenset(parts)
+
+
+def _pick(frame: pd.DataFrame, names: tuple[str, ...]):
+    for name in names:
+        if name in frame:
+            return frame[name]
+    return pd.Series(np.nan, index=frame.index)
+
+
+def table2_effects(fixed: pd.DataFrame, cr2: pd.DataFrame, diagnostics: pd.DataFrame,
+                   family_a: pd.DataFrame | None, effects=None) -> pd.DataFrame:
+    """R10h: every Table 2 effect, full vs first round, one row per model layer and sample.
+
+    Layers are never mixed: ordered-beta (logit scale) and LMM (outcome scale, model-based
+    Wald CI or CR2 CI) are separate rows. No first-round ordered-beta model was part of
+    the conducted sensitivity analysis, so that row is recorded as not fitted.
+    """
+    effects = [(o, tuple(levels)) for o, levels in (effects or TABLE2_EFFECTS)]
+    sizes = diagnostics.set_index(["outcome", "model"]) if len(diagnostics) else pd.DataFrame()
+    layers = []
+    lmm = fixed.assign(Layer="LMM", Inference="model-based Wald CI", Scale="outcome scale",
+                       SE=_pick(fixed, ("std.error",)), CI_low=_pick(fixed, ("conf.low",)),
+                       CI_high=_pick(fixed, ("conf.high",)), df=np.nan, p=_pick(fixed, ("p.value",)))
+    layers.append(lmm)
+    if len(cr2) and "term" in cr2:
+        layers.append(cr2.assign(Layer="LMM", Inference="CR2, Satterthwaite df", Scale="outcome scale",
+                                 SE=_pick(cr2, ("std.error",)), CI_low=_pick(cr2, ("ci_low",)),
+                                 CI_high=_pick(cr2, ("ci_high",)), df=_pick(cr2, ("df",)),
+                                 p=_pick(cr2, ("p.value",))))
+    if family_a is not None and len(family_a):
+        beta = family_a.loc[family_a["model"].eq("teacher_eye_ordered_beta_mixed")]
+        layers.append(beta.assign(model="eye_full", Layer="ordered-beta", Inference="likelihood Wald CI",
+                                  Scale="logit (mean)", SE=_pick(beta, ("std.error.likelihood", "std.error")),
+                                  CI_low=_pick(beta, ("conf.low",)), CI_high=_pick(beta, ("conf.high",)),
+                                  df=np.nan, p=_pick(beta, ("p.value.likelihood", "p.value"))))
+    pool = pd.concat(layers, ignore_index=True)
+    pool = pool.loc[pool["model"].isin(["eye_full", "eye_first_round"]) & pool["term"].notna()]
+    pool["levels"] = pool["term"].map(_term_levels)
+    rows = []
+    for outcome, levels in effects:
+        wanted = frozenset(levels)
+        for layer, inference in (("ordered-beta", "likelihood Wald CI"), ("LMM", "model-based Wald CI"),
+                                 ("LMM", "CR2, Satterthwaite df")):
+            if layer == "ordered-beta" and outcome not in ("TableShare", "WindowShare"):
+                continue
+            for sample, model in (("full", "eye_full"), ("first_round", "eye_first_round")):
+                hit = pool.loc[pool["outcome"].eq(outcome) & pool["Layer"].eq(layer) & pool["Inference"].eq(inference)
+                               & pool["model"].eq(model) & pool["levels"].eq(wanted)]
+                base = {"Outcome": outcome, "Effect": " x ".join(levels), "Layer": layer, "Inference": inference,
+                        "Sample": sample, "Reference": "WWR15, C0, High (Q1.4), Female"}
+                if layer == "ordered-beta" and sample == "first_round":
+                    rows.append({**base, "Status": "not_fitted: the conducted first-round analysis is LMM only"})
+                    continue
+                if hit.empty:
+                    missing_table = layer == "ordered-beta" and (family_a is None or not len(family_a))
+                    rows.append({**base, "Status": "sealed_ordered_beta_table_missing" if missing_table
+                                 else "term_not_found"})
+                    continue
+                row = hit.iloc[0]
+                size_key = (outcome, model)
+                n = sizes["n"].get(size_key, np.nan) if "n" in sizes else np.nan
+                participants = sizes["participants"].get(size_key, np.nan) if "participants" in sizes else np.nan
+                rows.append({**base, "Term": row["term"], "Scale": row["Scale"], "Trials": n,
+                             "Participants": participants, "Estimate": row["estimate"], "SE": row["SE"],
+                             "df": row["df"], "CI_low": row["CI_low"], "CI_high": row["CI_high"], "p": row["p"],
+                             "Status": "estimated" if np.isfinite(pd.to_numeric(row["estimate"], errors="coerce"))
+                             else "not_estimable"})
+    columns = ["Outcome", "Effect", "Term", "Layer", "Inference", "Scale", "Sample", "Reference", "Participants",
+               "Trials", "Estimate", "SE", "df", "CI_low", "CI_high", "p", "Status"]
+    return pd.DataFrame(rows).reindex(columns=columns)
 
 
 def _enrichment(share: pd.Series, area: pd.Series) -> pd.Series:
@@ -703,6 +848,11 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *, r_
     _write(rmcorr, outdir / "R08d_S3_gaze_repeated_measures_correlation.csv")
     if s3_input.empty:
         raise StageBlockedError("No matched S3 and eye trials")
+    audit = s3_matching_audit(trial_level, questionnaire, s3_input)
+    _write(audit["unmatched"], outdir / "R08f_S3_eye_unmatched_records.csv")
+    _write(audit["distribution"], outdir / "R08g_S3_distribution.csv")
+    _write(audit["participants"], outdir / "R08h_S3_participant_variability.csv")
+    summary["S3_participants_without_within_variation"] = int(audit["participants"]["NoWithinPersonVariation"].sum())
     summary["S3_eye_participants"] = int(s3_input["Participant"].nunique())
     summary["S3_eye_trials"] = int(len(s3_input))
     status = retention(mapping, qc, trial_level, exclusions)["trials"]
@@ -750,6 +900,12 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *, r_
         _write(check, outdir / "R10d_R13e_refit_reproduction_check.csv")
         require_reproduction(check, outdir, ["R10a_first_round_vs_full_contrasts.csv",
                                              "R13b_enrichment_WWR_posthoc_by_area_basis.csv"])
+        family_a = pd.read_csv(files["family_a"]) if files["family_a"].is_file() else None
+        cr2_first = pd.read_csv(outdir / "R10g_first_round_vs_full_CR2.csv")
+        effects = table2_effects(first, cr2_first, pd.read_csv(outdir / "R10c_first_round_vs_full_diagnostics.csv"),
+                                 family_a, settings.get("table2_effects"))
+        _write(effects, outdir / "R10h_table2_effects_full_vs_first_round.csv")
+        summary["table2_effects"] = effects["Status"].value_counts().to_dict()
         summary["refit_status"] = "reproduced"
         summary["verified_coefficients"] = len(check)
         seconds = fixation_seconds(trial_aoi, qc, trial_level)["trials"]

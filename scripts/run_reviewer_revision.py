@@ -10,6 +10,8 @@ stage method fingerprints, and therefore result reuse, are unaffected.
         --config configs/reviewer_r1_revision.local.json
     python scripts/run_reviewer_revision.py r1-models \
         --config configs/reviewer_r1_models.local.json
+    python scripts/run_reviewer_revision.py teacher-package \
+        --run outputs/revision_runs/<run-id> --models-config configs/reviewer_r1_models.local.json
 """
 from __future__ import annotations
 
@@ -70,7 +72,50 @@ def _parser() -> argparse.ArgumentParser:
     pipeline.add_argument("--resume", action="store_true", help="Reuse verified completed stages for this run")
     pipeline.add_argument("--skip-r", action="store_true")
     pipeline.add_argument("--dry-run", action="store_true")
+    package = commands.add_parser(
+        "teacher-package",
+        help="Export a completed revision run as the supervisor's Stage 1 folder (BAE_Revision); no recomputation.")
+    package.add_argument("--run", required=True, type=Path, help="Run root written by the 'all' command")
+    package.add_argument("--outdir", type=Path,
+                         help="New directory; default BAE_Revision/<run-id> beside the run's revision_runs folder")
+    package.add_argument("--models-config", type=Path,
+                         help="r1-models config, used only to draw the AOI overlay from the scene files")
+    package.add_argument("--rules", type=Path, help="Supervisor's Command 00 text, copied as REVISION_RULES.md")
     return parser
+
+
+def _repo_commit() -> str | None:
+    try:
+        result = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO_ROOT, capture_output=True,
+                                text=True, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=REPO_ROOT,
+                           capture_output=True, text=True).stdout.strip()
+    return result.stdout.strip() + ("+uncommitted changes" if dirty else "")
+
+
+def _teacher_package(args) -> dict:
+    import pandas as pd
+
+    from paper_analysis.revision import teacher_package
+
+    run_root = args.run.resolve()
+    if not run_root.is_dir():
+        raise StageBlockedError(f"Revision run {run_root} does not exist")
+    scenes = None
+    if args.models_config:
+        from paper_analysis.revision import r1_models
+
+        geometry = run_root / "reviewer_r1_models" / "R11_R12_AOI_area_and_azimuth_by_image.csv"
+        if not geometry.is_file():
+            raise StageBlockedError(f"{geometry} is missing; the AOI overlay needs the r1-models output")
+        images = sorted(pd.read_csv(geometry, encoding="utf-8-sig")["AOIImageID"].astype(str).unique())
+        scenes = r1_models.load_scenes(r1_models.load_config(args.models_config), images)
+    # Default: beside revision_runs/ in the same outputs root (outside git), named after the run.
+    root = run_root.parent.parent if run_root.parent.name == "revision_runs" else REPO_ROOT / "outputs"
+    outdir = (args.outdir or root / "BAE_Revision" / run_root.name).resolve()
+    return teacher_package.export(run_root, outdir, scenes=scenes, rules=args.rules, repo_commit=_repo_commit())
 
 
 STAGES = {
@@ -84,6 +129,14 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     import importlib
 
+    if args.command == "teacher-package":
+        try:
+            summary = _teacher_package(args)
+        except (StageBlockedError, OSError, ValueError, KeyError) as exc:
+            print(f"BLOCKED: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return 0
     try:
         if args.command == "all":
             from paper_analysis.revision import pipeline as stage

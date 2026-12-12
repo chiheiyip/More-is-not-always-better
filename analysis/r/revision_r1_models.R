@@ -259,7 +259,7 @@ if (task == "within_s3") {
   write_csv_utf8(bind_rows_fill(fixed), file.path(outdir, "R06g_tracking_failure_fixed_effects.csv"))
   write_csv_utf8(bind_rows_fill(diagnostics), file.path(outdir, "R06h_tracking_failure_diagnostics.csv"))
 } else if (task == "first_round") {
-  rows <- list(); fixed <- list(); diagnostics <- list()
+  rows <- list(); fixed <- list(); diagnostics <- list(); robust <- list()
   run_set <- function(data, outcomes, modality, REML) {
     for (outcome in outcomes) {
       for (sample in c("full", "first_round")) {
@@ -271,6 +271,8 @@ if (task == "within_s3") {
         diagnostics[[length(diagnostics) + 1]] <<- diagnostic(model, outcome, model_name)
         if (inherits(model, "error")) next
         fixed[[length(fixed) + 1]] <<- tidy_mixed(model, outcome, model_name)
+        # CR2 (Satterthwaite df) so full and first-round use the inference of the sealed companion.
+        robust[[length(robust) + 1]] <<- cr2_safe(model, outcome, model_name)
         table <- contrast_table(model, outcome, model_name, sample)
         table$modality <- modality
         rows[[length(rows) + 1]] <<- table
@@ -287,6 +289,14 @@ if (task == "within_s3") {
   write_csv_utf8(bind_rows_fill(rows), file.path(outdir, "R10a_first_round_vs_full_contrasts.csv"))
   write_csv_utf8(bind_rows_fill(fixed), file.path(outdir, "R10b_first_round_vs_full_fixed_effects.csv"))
   write_csv_utf8(bind_rows_fill(diagnostics), file.path(outdir, "R10c_first_round_vs_full_diagnostics.csv"))
+  cr2 <- bind_rows_fill(robust)
+  if (nrow(cr2) && all(c("std.error", "df") %in% names(cr2))) {
+    q <- stats::qt(0.975, cr2$df)
+    cr2$ci_low <- cr2$estimate - q * cr2$std.error
+    cr2$ci_high <- cr2$estimate + q * cr2$std.error
+    cr2$inference <- "CR2, Satterthwaite df"
+  }
+  write_csv_utf8(cr2, file.path(outdir, "R10g_first_round_vs_full_CR2.csv"))
 } else if (task == "area_basis") {
   data <- input[as.logical(input$IncludedPrimary) %in% TRUE, , drop = FALSE]
   bases <- unique(sub("^.*__", "", grep("__", names(data), value = TRUE)))

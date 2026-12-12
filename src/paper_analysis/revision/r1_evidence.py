@@ -366,6 +366,49 @@ def occipital_theta_table(family_factors: pd.DataFrame, total_tests: pd.DataFram
     return out.sort_values(["family", "onset_trim_s"]).reset_index(drop=True)
 
 
+def _describe_rows(frame: pd.DataFrame, by: list[str], measures: list[str], sample: str) -> list[dict]:
+    rows = []
+    for key, sub in frame.groupby(by, sort=True):
+        key = key if isinstance(key, tuple) else (key,)
+        for measure in measures:
+            values = pd.to_numeric(sub[measure], errors="coerce")
+            ok = values.dropna()
+            rows.append({**dict(zip(by, key)), "Sample": sample, "Measure": measure, "Trials": len(sub),
+                         "TrialsWithValue": len(ok),
+                         "Participants": int(sub.loc[values.notna(), "Participant"].nunique()),
+                         "Mean": ok.mean() if len(ok) else np.nan,
+                         "SD": ok.std(ddof=1) if len(ok) > 1 else np.nan,
+                         "Median": ok.median() if len(ok) else np.nan,
+                         "Q1": ok.quantile(0.25) if len(ok) else np.nan,
+                         "Q3": ok.quantile(0.75) if len(ok) else np.nan,
+                         "Min": ok.min() if len(ok) else np.nan, "Max": ok.max() if len(ok) else np.nan})
+    return rows
+
+
+def tracking_quality(status: pd.DataFrame, seconds: pd.DataFrame) -> pd.DataFrame:
+    """R06t: tracking quality by condition x round, separately for retained and non-retained trials.
+
+    Retention alone cannot show loss *within* retained trials (e.g. while turned to a
+    lateral window); the valid-tracking ratio and the valid scene fixation time can.
+    """
+    keys = ["Participant", "GlobalTrialOrder"]
+    frame = status.merge(seconds[keys + ["RecordingDuration_s", "ValidSceneFixation_s"]], on=keys,
+                         how="left", validate="one_to_one")
+    by = ["WWR", "Complexity", "Block"]
+    rows = []
+    groups = (("retained_primary", frame.loc[frame["Included"]],
+               ["ValidTrackingRatio", "RecordingDuration_s", "ValidSceneFixation_s"]),
+              ("not_retained_ratio_available", frame.loc[~frame["Included"] & frame["ValidTrackingRatio"].notna()],
+               ["ValidTrackingRatio"]))
+    for sample, sub, measures in groups:
+        if sub.empty:
+            continue
+        sub = sub.assign(Block=sub["Block"].astype(str))
+        rows += _describe_rows(sub, by, measures, sample)
+        rows += _describe_rows(sub.assign(Block="both"), by, measures, sample)
+    return pd.DataFrame(rows)
+
+
 def sequence_counts(eye_primary: pd.DataFrame, eeg_common: pd.DataFrame,
                     questionnaire: pd.DataFrame | None) -> pd.DataFrame:
     rows = []
@@ -478,6 +521,7 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *, r_
     _write(kept["reasons"], outdir / "R06b_eye_exclusion_reasons_by_condition_round.csv")
     _write(kept["overall"], outdir / "R06c_eye_retention_overall.csv")
     _write(kept["trials"], outdir / "R06d_eye_trial_status.csv")
+    _write(tracking_quality(kept["trials"], seconds["trials"]), outdir / "R06t_tracking_quality_by_condition_round.csv")
     results["retention_overall"] = kept["overall"]
     summary["eye_participants"] = int(kept["overall"]["IncludedParticipants"].iloc[0])
     summary["eye_trials"] = int(kept["overall"]["IncludedTrials"].iloc[0])

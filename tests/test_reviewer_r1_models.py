@@ -327,3 +327,34 @@ def test_projection_override_requires_a_2_to_1_canvas(tmp_path):
     (tmp_path / "aoi" / "C0_WWR15.json").write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(StageBlockedError, match="not 2:1"):
         stage.load_scenes(config)
+
+
+def test_table2_effects_keep_layers_separate_and_name_missing_terms():
+    from paper_analysis.revision.r1_models import _term_levels, table2_effects
+
+    assert _term_levels("WWRWWR75:ExperienceGroupLow") == frozenset({"WWR75", "Low"})
+    assert _term_levels("WWRWWR45:ComplexityC1") == _term_levels("ComplexityC1:WWRWWR45")
+    fixed = pd.DataFrame([
+        {"outcome": "TableShare", "model": m, "term": "ComplexityC1", "estimate": e, "std.error": 0.1,
+         "conf.low": e - 0.2, "conf.high": e + 0.2, "p.value": 0.01}
+        for m, e in (("eye_full", -0.10), ("eye_first_round", -0.08))])
+    cr2 = fixed.drop(columns=["conf.low", "conf.high"]).assign(df=20.0, ci_low=-0.3, ci_high=0.1)
+    diagnostics = pd.DataFrame([{"outcome": "TableShare", "model": "eye_full", "n": 434, "participants": 46},
+                                {"outcome": "TableShare", "model": "eye_first_round", "n": 220, "participants": 46}])
+    beta = pd.DataFrame([{"outcome": "TableShare", "model": "teacher_eye_ordered_beta_mixed", "term": "ComplexityC1",
+                          "estimate": -0.5, "std.error.likelihood": 0.2, "conf.low": -0.9, "conf.high": -0.1,
+                          "p.value.likelihood": 0.01}])
+    effects = [("TableShare", ("C1",)), ("TableShare", ("WWR75", "Low"))]
+    out = table2_effects(fixed, cr2, diagnostics, beta, effects)
+    c1 = out.loc[out["Effect"].eq("C1")]
+    assert set(zip(c1["Layer"], c1["Inference"], c1["Sample"])) == {
+        ("ordered-beta", "likelihood Wald CI", "full"), ("ordered-beta", "likelihood Wald CI", "first_round"),
+        ("LMM", "model-based Wald CI", "full"), ("LMM", "model-based Wald CI", "first_round"),
+        ("LMM", "CR2, Satterthwaite df", "full"), ("LMM", "CR2, Satterthwaite df", "first_round")}
+    beta_full = c1.loc[c1["Layer"].eq("ordered-beta") & c1["Sample"].eq("full")].iloc[0]
+    assert beta_full["Estimate"] == -0.5 and beta_full["Scale"] == "logit (mean)"
+    assert c1.loc[c1["Layer"].eq("ordered-beta") & c1["Sample"].eq("first_round"), "Status"].item().startswith("not_fitted")
+    first = c1.loc[c1["Inference"].eq("CR2, Satterthwaite df") & c1["Sample"].eq("first_round")].iloc[0]
+    assert first["Trials"] == 220 and first["df"] == 20.0
+    assert set(out.loc[out["Effect"].eq("WWR75 x Low"), "Status"]) == {"term_not_found", "not_fitted: the conducted first-round analysis is LMM only"}
+    assert set(table2_effects(fixed, cr2, diagnostics, None, effects[:1]).query("Layer == 'ordered-beta' and Sample == 'full'")["Status"]) == {"sealed_ordered_beta_table_missing"}

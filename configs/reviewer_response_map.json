@@ -62,7 +62,7 @@
       "manuscript": "BAE-D-26-09554 round 1",
       "reviewer_concern": "'Divergent' conflates opposite rating changes (S1 up, S3 down) with the perceived-attention vs measured-gaze relation, which needs a within-person S3-gaze analysis.",
       "action": "Fit S3 on within- and between-person Table/Window Share (controlling WWR x equipment); state explicitly whether 'divergent' refers to condition means.",
-      "evidence_file": "outputs/revision_runs/<run-id>/reviewer_r1_models/R08b_S3_gaze_within_between_CR2.csv; outputs/revision_runs/<run-id>/reviewer_r1_models/R08d_S3_gaze_repeated_measures_correlation.csv"
+      "evidence_file": "outputs/revision_runs/<run-id>/reviewer_r1_models/R08b_S3_gaze_within_between_CR2.csv; outputs/revision_runs/<run-id>/reviewer_r1_models/R08d_S3_gaze_repeated_measures_correlation.csv; outputs/revision_runs/<run-id>/reviewer_r1_models/R08h_S3_participant_variability.csv"
     },
     {
       "issue_id": "BAE1_R1.3_AREA_BASIS_GEOMETRY",
@@ -97,14 +97,14 @@
       "manuscript": "BAE-D-26-09554 round 1",
       "reviewer_concern": "Only 434/684 trials (46/57 participants) entered the eye analysis; tracking loss may be condition-dependent (e.g. turning to lateral windows).",
       "action": "Report retention and exclusion reasons by condition x round, and model inclusion / valid-tracking ratio on condition and round.",
-      "evidence_file": "outputs/revision_runs/<run-id>/reviewer_r1_evidence/R06a_eye_retention_by_condition_round.csv; outputs/revision_runs/<run-id>/reviewer_r1_evidence/R06b_eye_exclusion_reasons_by_condition_round.csv; outputs/revision_runs/<run-id>/reviewer_r1_models/R06e_tracking_failure_tests.csv"
+      "evidence_file": "outputs/revision_runs/<run-id>/reviewer_r1_evidence/R06a_eye_retention_by_condition_round.csv; outputs/revision_runs/<run-id>/reviewer_r1_evidence/R06b_eye_exclusion_reasons_by_condition_round.csv; outputs/revision_runs/<run-id>/reviewer_r1_models/R06e_tracking_failure_tests.csv; outputs/revision_runs/<run-id>/reviewer_r1_evidence/R06t_tracking_quality_by_condition_round.csv"
     },
     {
       "issue_id": "BAE1_R1.6_REPEATED_S3",
       "manuscript": "BAE-D-26-09554 round 1",
       "reviewer_concern": "Repeated S3 administration may steer later gaze; presentation order and sequence counts are needed, plus first-round estimates with CI.",
       "action": "Report the order of each sequence and participants per sequence per modality; first-round vs full contrasts with 95% CI for eye outcomes and S1-S5.",
-      "evidence_file": "outputs/revision_runs/<run-id>/reviewer_r1_evidence/R07_sequence_group_counts.csv; outputs/revision_runs/<run-id>/reviewer_r1_evidence/R07b_presentation_order_by_round.csv; outputs/revision_runs/<run-id>/reviewer_r1_models/R10a_first_round_vs_full_contrasts.csv"
+      "evidence_file": "outputs/revision_runs/<run-id>/reviewer_r1_evidence/R07_sequence_group_counts.csv; outputs/revision_runs/<run-id>/reviewer_r1_evidence/R07b_presentation_order_by_round.csv; outputs/revision_runs/<run-id>/reviewer_r1_models/R10a_first_round_vs_full_contrasts.csv; outputs/revision_runs/<run-id>/reviewer_r1_models/R10h_table2_effects_full_vs_first_round.csv"
     },
     {
       "issue_id": "BAE1_QUESTIONNAIRE_SAMPLE",
