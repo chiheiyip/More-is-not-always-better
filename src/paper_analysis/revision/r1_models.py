@@ -40,11 +40,12 @@ from paper_analysis.teacher.state import (
 )
 from paper_analysis.utils.io import is_truthy, read_table
 
-from .r1_evidence import _canonical, _condition_mean_table, retention
+from .validation import compare_coefficients, require_reproduction
+from .r1_evidence import _canonical, _condition_mean_table, fixation_seconds, retention
 
 STAGE = "reviewer-r1-models"
 R_SCRIPT = Path("analysis/r/revision_r1_models.R")
-PATH_KEYS = {"outputs_root", "trial_order_mapping", "scene_aoi_mapping", "eye_stage2_dir",
+PATH_KEYS = {"revision_r_library", "outputs_root", "trial_order_mapping", "scene_aoi_mapping", "eye_stage2_dir",
              "eeg_denominator_dir", "eeg_analysis_contract", "questionnaire_manuscript_dir"}
 KEYS = ["Participant", "GlobalTrialOrder"]
 HEAD_PATTERN = re.compile(r"head|yaw|pitch|roll|rotation|orientation|camera|hmd|quaternion|euler", re.I)
@@ -106,9 +107,10 @@ def _files(config: dict[str, Any]) -> dict[str, Path]:
 OPTIONAL = {"exclusions", "q_fixed", "q_omnibus", "q_posthoc", "eeg_factors", "eeg_trim0"}
 
 
-def preflight(config: dict[str, Any]) -> dict[str, Any]:
+def preflight(config: dict[str, Any], *, pending_questionnaire: bool = False) -> dict[str, Any]:
     files = _files(config)
-    missing = [f"{name}: {path}" for name, path in files.items() if name not in OPTIONAL and not path.is_file()]
+    optional = OPTIONAL | ({"q_input"} if pending_questionnaire else set())
+    missing = [f"{name}: {path}" for name, path in files.items() if name not in optional and not path.is_file()]
     if "q_input" not in files:
         missing.append("questionnaire_manuscript_dir: not configured (batch 0 output with Q05_model_input.csv)")
     if missing:
@@ -268,6 +270,8 @@ def load_scenes(config: dict[str, Any], image_ids: set[str] | None = None) -> di
         scene = load_scene_masks(row, mapping_path.parent)
         projection, source = geometry_projection(scene, override)
         scenes[image_id] = {"scene": scene, "mapping": row, "projection": projection, "projection_source": source}
+    if not scenes or (image_ids and image_ids - scenes.keys()):
+        raise StageBlockedError("Missing formal scene mapping for one or more eye trials")
     return scenes
 
 
@@ -370,7 +374,7 @@ def area_basis_input(model_input: pd.DataFrame, trial_level: pd.DataFrame, trial
     frame = frame.merge(sealed_area, on=KEYS, how="left", validate="one_to_one")
     qa = []
     available = [("pixel", "PixelAreaShare")]
-    if geometry["SphericalWeightedAreaShare"].notna().any():
+    if geometry["SphericalWeightedAreaShare"].notna().all():
         available.append(("spherical", "SphericalWeightedAreaShare"))
     for basis, column in available:
         for aoi in ("Table", "Window"):
@@ -470,6 +474,10 @@ def window_in_view(events: pd.DataFrame, trial_level: pd.DataFrame, trial_aoi: p
             ok = yaw.notna() & pitch.notna() & dt.gt(0) & dt.le(cap)
             visible, fraction = _lookup(table, yaw[ok].to_numpy(float), pitch[ok].to_numpy(float))
             seconds = dt[ok].to_numpy(float) / 1000
+            if not seconds.size:
+                rows.append({"Participant": trial.Participant, "GlobalTrialOrder": trial.GlobalTrialOrder,
+                             "Status": "no_valid_head_samples"})
+                continue
             rows.append({"Participant": trial.Participant, "GlobalTrialOrder": trial.GlobalTrialOrder,
                          "Status": "ok", "ObservedHeadTime_s": seconds.sum(),
                          "WindowInView_s": float(seconds[visible].sum()),
@@ -497,6 +505,10 @@ def window_in_view(events: pd.DataFrame, trial_level: pd.DataFrame, trial_aoi: p
     denominator = "ObservedHeadTime_s" if head else "ValidSceneTFD_s"
     out["WindowInViewShare"] = out["WindowInView_s"] / out[denominator]
     out["WindowSelectionGivenInView"] = (out["WindowTFD_s"] / out["WindowInView_s"]).where(out["WindowInView_s"] > 0)
+    invalid = out["WindowSelectionGivenInView"].gt(1 + 1e-9) | (
+        out["WindowInView_s"].eq(0) & out["WindowTFD_s"].gt(0))
+    out.loc[invalid, "Status"] = "inconsistent_visibility_and_fixation"
+    out.loc[invalid, "WindowSelectionGivenInView"] = np.nan
     out["Method"] = method
     return out, method
 
@@ -563,22 +575,36 @@ def experience_group_terms(files: dict[str, Path], trial_level: pd.DataFrame,
     if conflicts:
         raise StageBlockedError(f"ExperienceGroup differs between modality samples for {len(conflicts)} "
                                 f"participant(s); all models must use the same Q1.4 grouping (R15c)")
-    return {"terms": terms, "balance": pd.DataFrame(balance), "consistency": consistency}
+    from itertools import combinations
+
+    indexed = {name: _canonical(frame).set_index(KEYS) for name, frame in samples.items()}
+    for name, sample in indexed.items():
+        if not sample.index.is_unique:
+            raise StageBlockedError(f"Duplicate participant/trial keys in {name}")
+    overlap = []
+    for size in range(1, len(indexed) + 1):
+        for names in combinations(indexed, size):
+            common = indexed[names[0]].index
+            people = set(common.get_level_values("Participant"))
+            for name in names[1:]:
+                common = common.intersection(indexed[name].index)
+                people.intersection_update(indexed[name].index.get_level_values("Participant"))
+                for field in ("WWR", "Complexity", "Block"):
+                    if not indexed[names[0]].loc[common, field].eq(indexed[name].loc[common, field]).all():
+                        raise StageBlockedError(f"Conflicting {field} on matched trials: {names}")
+            overlap.append({"Samples": " + ".join(names), "SharedParticipants": len(people),
+                            "ParticipantsWithMatchedTrials": common.get_level_values("Participant").nunique(),
+                            "MatchedTrials": len(common)})
+    return {"terms": terms, "balance": pd.DataFrame(balance), "consistency": consistency,
+            "overlap": pd.DataFrame(overlap)}
 
 
 # --------------------------------------------------------------------------- R verification
 def verify(new: pd.DataFrame, sealed: pd.DataFrame, *, new_model: str | None, sealed_model: str | None,
-           tolerance: float, label: str) -> pd.DataFrame:
+           tolerance: float, label: str, expected=()) -> pd.DataFrame:
     left = new if new_model is None else new.loc[new["model"].eq(new_model)]
     right = sealed if sealed_model is None else sealed.loc[sealed["model"].eq(sealed_model)]
-    merged = left[["outcome", "term", "estimate"]].merge(
-        right[["outcome", "term", "estimate"]].drop_duplicates(["outcome", "term"]),
-        on=["outcome", "term"], how="left", suffixes=("_refit", "_sealed"))
-    merged["abs_difference"] = (merged["estimate_refit"] - merged["estimate_sealed"]).abs()
-    merged["status"] = np.where(merged["estimate_sealed"].isna(), "missing_in_sealed",
-                                np.where(merged["abs_difference"] <= tolerance, "reproduced", "NOT_REPRODUCED"))
-    merged["check"] = label
-    return merged
+    return compare_coefficients(left, right, tolerance, label, expected)
 
 
 def _run_r(config: dict[str, Any], repo_root: Path, task: str, input_path: Path, outdir: Path,
@@ -596,12 +622,26 @@ def _run_r(config: dict[str, Any], repo_root: Path, task: str, input_path: Path,
             produced.replace(outdir / f"{R_SCRIPT.stem}_{task}_{suffix}")
 
 
+def model_warnings(outdir: Path) -> list[dict]:
+    warnings = []
+    for name in ("R08c_S3_gaze_diagnostics.csv", "R06h_tracking_failure_diagnostics.csv",
+                 "R10c_first_round_vs_full_diagnostics.csv", "R13d_enrichment_diagnostics_by_area_basis.csv",
+                 "R10f_exploratory_diagnostics.csv"):
+        for row in pd.read_csv(outdir / name).fillna("").to_dict("records"):
+            if row["status"] != "fit" or is_truthy(row.get("singular")) or row.get("convergence"):
+                warnings.append({"source": name, "outcome": row["outcome"], "model": row.get("model"),
+                                 "status": row["status"], "singular": is_truthy(row.get("singular")),
+                                 "detail": row.get("convergence") or row.get("diagnostic") or ""})
+    return warnings
+
+
 def _report(outdir: Path, summary: dict[str, Any]) -> None:
     lines = ["# Reviewer 1 evidence, batch 2", ""]
     lines += [f"- {key}: {value}" for key, value in summary.items()]
-    lines += ["", "Azimuth 0 = panorama centre = forward direction at onset; positive = right.",
-              "R14 gaze-centred proxy: the field of view is centred on each fixation, not on the head; it is",
-              "an upper bound on window visibility and must be labelled as a proxy if reported."]
+    if summary["window_in_view_method"] == "gaze_centred_proxy":
+        lines.append("R14 uses a gaze-centred proxy. Head direction and actual visibility were not measured.")
+    elif summary["window_in_view_method"] == "not_computed":
+        lines.append("R14 unavailable. No confirmed equirectangular projection for these images.")
     (outdir / "R00_reviewer_r1_batch2_report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -647,6 +687,7 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *, r_
                     if len(computed) else pd.DataFrame([{"Status": view["Status"].iloc[0] if len(view) else "no_trials"}]))
     _write(by_condition.assign(Method=method), outdir / "R14c_window_in_view_by_condition.csv")
     summary["window_in_view_method"] = method
+    summary["window_in_view_trials"] = len(computed)
 
     # ExperienceGroup / Q1.4 (R15; the manuscript's "exercise-frequency group")
     experience = experience_group_terms(files, trial_level, questionnaire)
@@ -654,10 +695,14 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *, r_
     _write(experience["balance"], outdir / "R15b_ExperienceGroup_Q1_4_balance_by_sample.csv")
     _write(experience["consistency"], outdir / "R15c_ExperienceGroup_Q1_4_cross_modality_consistency.csv")
 
+    _write(experience["overlap"], outdir / "R15d_cross_modality_overlap.csv")
+
     # Inputs for the R models
     s3_input, rmcorr = within_s3_input(trial_level, questionnaire)
     s3_path = _write(s3_input, outdir / "R08_input_S3_eye_trials.csv")
     _write(rmcorr, outdir / "R08d_S3_gaze_repeated_measures_correlation.csv")
+    if s3_input.empty:
+        raise StageBlockedError("No matched S3 and eye trials")
     summary["S3_eye_participants"] = int(s3_input["Participant"].nunique())
     summary["S3_eye_trials"] = int(len(s3_input))
     status = retention(mapping, qc, trial_level, exclusions)["trials"]
@@ -672,38 +717,49 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *, r_
 
     if r_required:
         tolerance = float(settings["refit_tolerance"])
-        _run_r(config, repo_root, "within_s3", s3_path, outdir, settings)
+        _run_r(config, repo_root, "within_s3", s3_path, outdir, settings,
+               str(config.get("revision_r_library") or ""))
+        ordinal = pd.read_csv(outdir / "R08e_S3_ordinal_sensitivity.csv")
+        summary["s3_ordinal"] = ordinal["status"].value_counts().to_dict()
         _run_r(config, repo_root, "tracking", tracking_path, outdir, settings)
         _run_r(config, repo_root, "first_round", files["model_input"], outdir, settings, str(files["q_input"]))
         _run_r(config, repo_root, "area_basis", area_path, outdir, settings)
         first = pd.read_csv(outdir / "R10b_first_round_vs_full_fixed_effects.csv")
+        shares = ("TableShare", "WindowShare")
+        enrichment = ("LogTableEnrichment", "LogWindowEnrichment", "AdjustedCompetition")
+        other = ("RawCompetition", *enrichment)
         checks = [
             verify(first.loc[first["outcome"].isin(["TableShare", "WindowShare"])], pd.read_csv(files["cr2"]),
                    new_model="eye_full", sealed_model="teacher_eye_lmm_CR2_companion", tolerance=tolerance,
-                   label="eye full LMM vs sealed CR2 companion"),
+                   label="eye full LMM vs sealed CR2 companion", expected=shares),
             verify(first.loc[~first["outcome"].isin(["TableShare", "WindowShare"])], pd.read_csv(files["cr2"]),
                    new_model="eye_full", sealed_model="teacher_eye_lmm", tolerance=tolerance,
-                   label="eye full LMM vs sealed family B / raw competition"),
+                   label="eye full LMM vs sealed family B / raw competition", expected=other),
             verify(first, pd.read_csv(files["block1"]), new_model="eye_first_round",
-                   sealed_model="Sensitivity_Block1", tolerance=tolerance, label="eye first round vs sealed Block1"),
+                   sealed_model="Sensitivity_Block1", tolerance=tolerance, label="eye first round vs sealed Block1", expected=shares + other),
             verify(pd.read_csv(outdir / "R13a_enrichment_fixed_effects_by_area_basis.csv"),
                    pd.read_csv(files["family_b"]), new_model=f"familyB_{sealed_basis}",
-                   sealed_model="teacher_eye_lmm", tolerance=tolerance, label=f"family B on sealed {sealed_basis} basis"),
+                   sealed_model="teacher_eye_lmm", tolerance=tolerance, label=f"family B on sealed {sealed_basis} basis", expected=enrichment),
         ]
         if files["q_fixed"].is_file():
             q_fixed = pd.read_csv(files["q_fixed"], encoding="utf-8-sig")
             q_model = q_fixed["model"].iloc[0] if "model" in q_fixed and len(q_fixed) else None
             checks.append(verify(first, q_fixed, new_model="questionnaire_full", sealed_model=q_model,
-                                 tolerance=tolerance, label="questionnaire full vs batch 0 Q05b"))
+                                 tolerance=tolerance, label="questionnaire full vs batch 0 Q05b", expected=("S1", "S2", "S3", "S4", "S5")))
         check = pd.concat(checks, ignore_index=True)
         _write(check, outdir / "R10d_R13e_refit_reproduction_check.csv")
-        failed = check.loc[check["status"].eq("NOT_REPRODUCED")]
-        summary["refit_status"] = "reproduced" if failed.empty else "NOT_REPRODUCED"
-        if not failed.empty:
-            for name in ("R10a_first_round_vs_full_contrasts.csv", "R13b_enrichment_WWR_posthoc_by_area_basis.csv"):
-                (outdir / name).rename(outdir / f"WITHHELD_{name}")
-            raise StageBlockedError("Refitted models do not reproduce the sealed coefficients "
-                                    f"({', '.join(sorted(failed['check'].unique()))}); contrasts withheld, see R10d_R13e")
+        require_reproduction(check, outdir, ["R10a_first_round_vs_full_contrasts.csv",
+                                             "R13b_enrichment_WWR_posthoc_by_area_basis.csv"])
+        summary["refit_status"] = "reproduced"
+        summary["verified_coefficients"] = len(check)
+        seconds = fixation_seconds(trial_aoi, qc, trial_level)["trials"]
+        sensitivity = trial_level.merge(seconds[KEYS + ["Table_s", "Window_s", "SceneRemainder_s"]],
+                                        on=KEYS, how="inner", validate="one_to_one")
+        sensitivity_path = _write(sensitivity, outdir / "R01_input_eye_sensitivity.csv")
+        _run_r(config, repo_root, "eye_sensitivity", sensitivity_path, outdir, settings)
+        summary["model_warnings"] = model_warnings(outdir)
+        diagnostics = pd.read_csv(outdir / "R10f_exploratory_diagnostics.csv")
+        summary["exploratory_fit_status"] = diagnostics["status"].value_counts().to_dict()
     summary["status"] = "complete" if r_required else "python_complete_r_skipped"
     _report(outdir, summary)
     write_run_manifest(outdir, stage=STAGE, fingerprint=stage_fingerprint(STAGE, settings, inputs),

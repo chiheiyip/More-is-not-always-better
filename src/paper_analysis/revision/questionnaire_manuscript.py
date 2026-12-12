@@ -81,9 +81,16 @@ def _settings(config: dict[str, Any]) -> dict[str, Any]:
     return config.get("questionnaire_manuscript", {})
 
 
+def wwr_family(settings: dict[str, Any]) -> str:
+    family = settings.get("holm_family", {}).get("wwr", "within_outcome")
+    if family not in ("within_outcome", "same_contrast_across_outcomes", "all15"):
+        raise StageBlockedError(f"Unknown questionnaire WWR Holm family: {family}")
+    return family
+
+
 def preflight(config: dict[str, Any]) -> dict[str, Any]:
     settings = _settings(config)
-    checks = {}
+    checks = {"wwr_holm_family": wwr_family(settings)}
     for key in ("questionnaire_file", "participant_information", "trial_order_mapping"):
         value = config.get(key, "")
         checks[key] = {"path": value, "exists": bool(value) and Path(value).is_file()}
@@ -153,7 +160,8 @@ def prepare_inputs(config: dict[str, Any]) -> dict[str, Any]:
     mapping = trials[needed + (["OrderGroup"] if "OrderGroup" in trials else [])].copy()
     mapping["Participant"] = mapping["Participant"].astype(str)
     mapping["GlobalTrialOrder"] = pd.to_numeric(mapping["GlobalTrialOrder"]).astype(int)
-    mapping = mapping.drop_duplicates(["Participant", "GlobalTrialOrder"])
+    if mapping.duplicated(["Participant", "GlobalTrialOrder"]).any():
+        raise StageBlockedError("Duplicate participant/trial keys in trial_order_mapping")
     mapping = mapping.rename(columns={"Participant": "participant_id", "GlobalTrialOrder": "scene_id",
                                       "OrderGroup": "TrialOrderGroup"})
     long["scene_id"] = pd.to_numeric(long["scene_id"]).astype(int)
@@ -313,7 +321,7 @@ def _run_r(config: dict[str, Any], model_input: Path, outdir: Path, repo_root: P
             str(int(settings.get("bootstrap_iterations", 5000))),
             str(int(settings.get("bootstrap_seed", 20261212))),
             "1" if settings.get("reml", True) else "0",
-            str(settings.get("emmeans_df_method", "kenward-roger")),
+            str(settings.get("emmeans_df_method", "kenward-roger")), wwr_family(settings),
         ])
     finally:
         if previous is None:
@@ -352,7 +360,7 @@ def _report(outdir: Path, summary: dict[str, Any], reconciliation: pd.DataFrame 
                  f"穷举组合数：{reconstruction.get('combinations_enumerated', 0)}")
     if decision is not None:
         kept = int(decision["IncludeQuestionnaireManuscript"].sum())
-        lines.append(f"- Q03 正式样本：{kept} 人；剔除来源：{decision['DecisionSource'].iloc[0]}")
+        lines.append(f"- Q03 分析样本：{kept} 人；剔除来源：{decision['DecisionSource'].iloc[0]}")
         if (decision["DecisionSource"] == "reconstructed_unique").any():
             lines.append("- 注意：剔除名单由论文报告的统计量反推，尚需作者确认后才能作为最终依据。")
     if reconciliation is not None and len(reconciliation):
@@ -372,10 +380,10 @@ def _report(outdir: Path, summary: dict[str, Any], reconciliation: pd.DataFrame 
     holm = summary.get("holm_family_diagnostic", {})
     if holm.get("status") == "complete":
         lines += ["", "## Q09b Holm 校正族诊断", "",
-                  f"- 登记的校正族（WWR 在每个结局内 3 个比较，KR df）：{holm['registered_matched']}/{holm['total']} 吻合",
+                  f"- 默认校正族（WWR 在每个结局内 3 个比较）：{holm['registered_matched']}/{holm['total']} 吻合",
                   f"- 吻合最多的方案：{holm['best_variant']}（{holm['best_matched']}/{holm['total']}）",
                   "- 全部吻合的方案：" + ("、".join(holm["fully_matching_variants"]) or "无"),
-                  "- 诊断仅供与作者核对原稿的校正口径；Q09 主核对仍使用论文方法部分所述的登记校正族。",
+                  f"- Q09 使用配置指定的 WWR 校正范围 {summary['wwr_holm_family']}。诊断结果不会更改配置。",
                   "- Satterthwaite df 需将 emmeans_df_method 设为 satterthwaite 后单独重跑 R。"]
     lines += ["", "核对只确认仓库结果是否与论文为同一分析；没有为了吻合而调整任何分析设定。"]
     path = outdir / "Q00_questionnaire_manuscript_report.md"
@@ -433,6 +441,8 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *,
             raise StageBlockedError(
                 "Formal questionnaire rows lack trial design fields for: "
                 + ", ".join(sorted(incomplete["participant_id"].unique())[:10]))
+        summary.update(participants=int(formal["participant_id"].nunique()), trials=len(formal),
+                       sample_source=decision["DecisionSource"].iloc[0], wwr_holm_family=wwr_family(settings))
         tables = build_descriptives(formal, participants)
         _write(tables["table1"], outdir / "Q04a_table1_descriptives.csv")
         _write(tables["experience"], outdir / "Q04b_tableA1_experience_distribution.csv")
@@ -459,14 +469,22 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *,
 
         computed = descriptive_keys(formal, tables)
         if r_required:
+            summary["bootstrap_iterations"] = int(settings.get("bootstrap_iterations", 5000))
             _run_r(config, model_input_path, outdir, repo_root)
             computed.update(_r_keys(outdir))
             summary["clmm_ordinal"] = _clmm_status(outdir, config)
+            if summary["bootstrap_iterations"] > 0:
+                boot = pd.read_csv(outdir / "Q06b_cluster_bootstrap_contrasts.csv")
+                if (len(boot) != len(SCENE_ITEMS) * 4 or boot["successful_draws"].le(0).any()
+                        or not (boot["successful_draws"] + boot["failed_draws"]).eq(summary["bootstrap_iterations"]).all()):
+                    raise StageBlockedError("Incomplete questionnaire bootstrap contrasts")
+                summary["bootstrap_failed_draws"] = int(boot["failed_draws"].max())
         targets = targets_from_config(manuscript)
         reconciliation = reconcile(targets, computed)
         if not r_required:
             r_only = reconciliation["Status"].eq("missing_computed_value") & ~reconciliation["Key"].str.startswith(("Sample|", "Desc|"))
             reconciliation.loc[r_only, "Status"] = "not_run_r_skipped"
+        summary["reconciliation"] = reconciliation["Status"].value_counts().to_dict()
         _write(reconciliation, outdir / "Q09_manuscript_reconciliation.csv")
         summary["holm_family_diagnostic"] = (holm_family_diagnostic(outdir, targets) if r_required
                                              else {"status": "not_run_r_skipped"})

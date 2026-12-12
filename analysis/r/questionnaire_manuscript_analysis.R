@@ -26,6 +26,17 @@ iterations <- as.integer(args[[3]])
 seed <- as.integer(args[[4]])
 reml <- identical(trimws(args[[5]]), "1")
 df_method <- trimws(args[[6]])
+wwr_family <- if (length(args) >= 7) trimws(args[[7]]) else "within_outcome"
+if (!wwr_family %in% c("within_outcome", "same_contrast_across_outcomes", "all15")) {
+  stop("Unsupported WWR Holm family")
+}
+adjust_wwr <- function(frame, scheme = wwr_family) {
+  # Preserve the intended family size even when a fit is missing.
+  if (scheme == "all15") return(stats::p.adjust(frame$p.value, "holm", n = 15L))
+  within <- scheme == "within_outcome"
+  stats::ave(frame$p.value, if (within) frame$outcome else frame$contrast,
+             FUN = function(p) stats::p.adjust(p, "holm", n = if (within) 3L else 5L))
+}
 dir.create(outdir, recursive = TRUE, showWarnings = FALSE)
 emmeans::emm_options(lmer.df = df_method)
 
@@ -255,24 +266,22 @@ for (outcome in outcomes) {
   )
 }
 
-# Holm families as stated in the manuscript: WWR pairwise contrasts within
-# outcome; the Complexity, ExperienceGroup and temporal/gender terms across the
-# five outcomes. The alternative all-15 WWR family is reported alongside.
+# Select the family from configuration only. Keep alternatives for reconciliation.
 contrasts_all <- bind_rows_fill(contrast_rows)
 contrasts_all$p.value.holm <- NA_real_
 is_wwr <- contrasts_all$family == "WWR_pairwise"
-contrasts_all$p.value.holm[is_wwr] <- stats::ave(
-  contrasts_all$p.value[is_wwr], contrasts_all$outcome[is_wwr],
-  FUN = function(p) stats::p.adjust(p, "holm")
-)
+wwr_rows <- contrasts_all[is_wwr, , drop = FALSE]
+contrasts_all$p.value.holm[is_wwr] <- adjust_wwr(wwr_rows)
 contrasts_all$p.value.holm.wwr_all15 <- NA_real_
-contrasts_all$p.value.holm.wwr_all15[is_wwr] <- stats::p.adjust(contrasts_all$p.value[is_wwr], "holm")
+contrasts_all$p.value.holm.wwr_all15[is_wwr] <- adjust_wwr(wwr_rows, "all15")
+contrasts_all$p.value.holm.wwr_across5 <- NA_real_
+contrasts_all$p.value.holm.wwr_across5[is_wwr] <- adjust_wwr(wwr_rows, "same_contrast_across_outcomes")
 for (family in c("Complexity", "ExperienceGroup", "Round")) {
   rows <- contrasts_all$family == family
   contrasts_all$p.value.holm[rows] <- stats::p.adjust(contrasts_all$p.value[rows], "holm")
 }
 contrasts_all$holm_family <- ifelse(
-  is_wwr, "three WWR pairwise contrasts within outcome", "same contrast across S1-S5"
+  is_wwr, wwr_family, "same contrast across S1-S5"
 )
 for (i in seq_len(nrow(contrasts_all))) {
   stem <- paste0("LMM|", contrasts_all$outcome[[i]], "|", contrasts_all$contrast[[i]], "|")
@@ -302,9 +311,8 @@ add_key("Temporal|trigger_round_interaction_models", as.numeric(trigger))
 cr2_all <- bind_rows_fill(cr2_contrast_rows)
 cr2_all$p.value.holm <- NA_real_
 cr2_wwr <- cr2_all$family == "WWR_pairwise"
-cr2_all$p.value.holm[cr2_wwr] <- stats::ave(
-  cr2_all$p.value[cr2_wwr], cr2_all$outcome[cr2_wwr], FUN = function(p) stats::p.adjust(p, "holm")
-)
+cr2_all$p.value.holm[cr2_wwr] <- adjust_wwr(cr2_all[cr2_wwr, , drop = FALSE])
+cr2_all$holm_family <- ifelse(cr2_wwr, wwr_family, "same contrast across S1-S5")
 for (family in c("Complexity", "ExperienceGroup")) {
   rows <- cr2_all$family == family
   cr2_all$p.value.holm[rows] <- stats::p.adjust(cr2_all$p.value[rows], "holm")
@@ -421,18 +429,15 @@ if (iterations > 0 && length(models)) {
     rownames(L) <- c(names(wwr_contrasts), names(complexity_contrast))
     beta_names <- names(lme4::fixef(model))
     data <- input[is.finite(input[[outcome]]), , drop = FALSE]
-    split_data <- split(data, droplevels(data$Participant))
+    cluster_rows <- split(seq_len(nrow(data)), data$Participant)
+    cluster_labels <- paste0("boot_", seq_along(ids))
     estimates <- matrix(NA_real_, nrow = iterations, ncol = nrow(L),
                         dimnames = list(NULL, rownames(L)))
     failures <- character()
     for (b in seq_len(iterations)) {
-      pieces <- lapply(seq_along(draws[b, ]), function(j) {
-        piece <- split_data[[ids[draws[b, j]]]]
-        piece$Participant <- paste0("boot_", j)
-        piece
-      })
-      boot <- do.call(rbind, pieces)
-      boot$Participant <- factor(boot$Participant)
+      selected <- cluster_rows[ids[draws[b, ]]]
+      boot <- data[unlist(selected, use.names = FALSE), , drop = FALSE]
+      boot$Participant <- factor(rep(cluster_labels, lengths(selected)))
       fitted <- fit_lmm(formula_for(outcome), boot)
       if (inherits(fitted$model, "error")) {
         failures <- c(failures, paste0(b, ": ", conditionMessage(fitted$model)))
@@ -504,19 +509,23 @@ if (!nzchar(ordinal_load)) {
                      wwr_contrasts, outcome, "WWR_pairwise", "CLMM_latent_logit")
     )
     frame <- bind_rows_fill(frames)
-    frame$status <- "fit"
+    frame$status <- if (isTRUE(model$optRes$convergence == 0) &&
+                        all(is.finite(frame$p.value))) "fit" else "check_convergence"
+    frame$convergence_code <- model$optRes$convergence
+    frame$max_abs_gradient <- max(abs(model$gradient))
     frame$ordinal_version <- ordinal_version
     clmm_rows[[outcome]] <- frame
   }
   clmm <- bind_rows_fill(clmm_rows)
   if ("p.value" %in% names(clmm)) {
     clmm$p.value.holm <- NA_real_
+    clmm$holm_family <- ifelse(clmm$family == "WWR_pairwise", wwr_family, "same contrast across S1-S5")
     for (family in c("Complexity", "WWR_pairwise")) {
       rows <- !is.na(clmm$family) & clmm$family == family
       clmm$p.value.holm[rows] <- if (family == "Complexity") {
-        stats::p.adjust(clmm$p.value[rows], "holm")
+        stats::p.adjust(clmm$p.value[rows], "holm", n = 5L)
       } else {
-        stats::ave(clmm$p.value[rows], clmm$outcome[rows], FUN = function(p) stats::p.adjust(p, "holm"))
+        adjust_wwr(clmm[rows, , drop = FALSE])
       }
     }
     for (i in which(!is.na(clmm$contrast))) {

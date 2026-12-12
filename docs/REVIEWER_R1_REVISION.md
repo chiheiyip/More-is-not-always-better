@@ -6,12 +6,40 @@ inputs or sealed teacher-run outputs, write new directories, and never refit or
 overwrite primary models. Existing stage method fingerprints are untouched, so
 `--reuse-valid` keeps working for the established stages.
 
-Fixed study facts recorded for this revision:
+## One run for all three stages
+
+Copy `configs/questionnaire_manuscript.example.json` to `configs/revision.local.json`.
+Add the top-level `eye_stage2_dir`, `scene_aoi_mapping`, `eeg_denominator_dir`,
+`r1_evidence` and `r1_models` settings from the two reviewer examples. Resolve all
+placeholders before running. Paths are relative to the config. Use the original
+sealed eye stage 2 directory with its full model inputs and the formal No-HF
+run for EEG. The program supplies the Q03 and Q05 paths automatically.
+
+```powershell
+.venv-analysis\Scripts\python.exe scripts/run_reviewer_revision.py all --config configs/revision.local.json --run-id check01 --dry-run
+.venv-analysis\Scripts\python.exe scripts/run_reviewer_revision.py all --config configs/revision.local.json --run-id check01
+.venv-analysis\Scripts\python.exe scripts/run_reviewer_revision.py all --config configs/revision.local.json --run-id check01 --resume
+```
+
+A dry run checks prerequisites without creating a result directory. Each completed
+stage is promoted from a unique working directory. Failed attempts retain their
+logs in hidden directories. Resume checks the run configuration, numerical
+environment, source code, input files (including AOI and raw tracking files)
+and completed outputs. Use a new ID after any change. Resume restarts an
+interrupted stage from its beginning. Keep all local settings and outputs private.
+
+Inspect `revision_summary.json` and `reviewer_evidence.csv` at the run root.
+Execution status, agreement with the manuscript, author confirmation of the
+questionnaire sample and measurement availability are separate checks.
+`AVAILABLE_FOR_REVIEW` only indicates that the mapped files exist.
+`--skip-r` is for a Python smoke test. Runs with fewer than 5,000 bootstrap
+draws are also marked as limited.
+
+Study conventions to verify against acquisition records:
 
 - Panorama horizontal centre = the participant's forward direction at scene onset.
 - Participants sat on a swivel chair at a fixed position (no translation).
-- Scene start orientation was the same across the six panoramas (verified
-  numerically by the AOI-azimuth table in batch 2).
+- The intended start orientation was common to all six conditions. The AOI azimuth comparison only checks image alignment when projection is known.
 
 ### Terminology: "exercise frequency" in the manuscript = `ExperienceGroup` (Q1.4)
 
@@ -66,16 +94,16 @@ changed to obtain a match.
 | `Q09b_holm_family_diagnostic.csv`, `Q09c_holm_family_by_key.csv` | Which multiplicity scheme reproduces the printed adjusted p values: every `LMM|…|p_holm` target re-adjusted from the unadjusted p values under each p source (Kenward–Roger t, asymptotic z, CR2) × family (registered, all-15 WWR, same contrast across outcomes, all contrasts within outcome, Tukey within outcome, unadjusted); diagnostic only |
 | `Q10_registry_eeg_valid_check.csv` | Whether the registry EEG-valid flag still reflects the pre-No-HF cohort |
 
-Holm families follow the manuscript text: the three WWR pairwise contrasts
-within each outcome; the C0−C1, ExperienceGroup (Q1.4) and temporal terms across S1–S5.
-The all-15 WWR family is reported alongside for transparency.
-
-If some printed adjusted p values do not match, `Q09b` lists, for every
-scheme, how many of them it reproduces and which ones it misses (`Q09c` per
-key). It is a question for the authors, never a switch: Q09 and every
-`p_holm` key keep the registered family described in the Methods. Satterthwaite
-degrees of freedom are not reconstructed by the diagnostic; run the stage again
-with `"emmeans_df_method": "satterthwaite"` (a separate run directory) to test them.
+The default `questionnaire_manuscript.holm_family.wwr` value is
+`within_outcome` (three WWR comparisons per item). The configuration also
+accepts `same_contrast_across_outcomes` (five outcomes for each pair) and
+`all15`. The same setting applies to LMM, CR2 and ordinal WWR contrasts.
+Q05e also reports the across-five and all-15 adjustments. Other contrast
+families retain their original settings. Q09b and Q09c compare alternatives
+against the printed targets without changing the analysis. The diagnostic's
+`Registered` flag identifies the historical default. Confirm the intended
+family from the original analysis records before changing it. Changing the
+degrees-of-freedom method requires a separate model run.
 
 ### Running locally
 
@@ -143,6 +171,12 @@ python scripts/run_reviewer_revision.py r1-evidence --config configs/reviewer_r1
 `--skip-r` writes the Python tables only (R01, R03, R04, R06, R07 and the
 sealed rows of R05b).
 
+R07b lists the condition at every presentation position in each round and
+flags conflicting orders within a sequence group. EEG trim tables must have
+identical unique participant/trial keys and design assignments. A coefficient
+missing on either side, a duplicate, a non-finite value or a difference above
+tolerance withholds the corresponding comparison tables.
+
 ## Batch 2 — within-person, viewing-geometry and sensitivity evidence
 
 `r1-models` needs a completed batch 0 run (`questionnaire_manuscript_dir`,
@@ -163,12 +197,25 @@ check fails, the contrast tables are renamed `WITHHELD_*` and the stage stops.
 | `R14a`–`R14c` | R1-3 window visible vs selected | Scan of raw headers for head-pose columns; window-in-view time, the share of that time spent fixating the window, and the visible window fraction by condition |
 | `R15a`–`R15c` | R2 exercise frequency (= `ExperienceGroup`, Q1.4) | Every `ExperienceGroup` main and interaction term across eye, EEG and questionnaire outputs with CI and q; group × sequence / sex counts per sample; per-participant consistency of the group across modalities (stops on conflict). Q1.5 is not used |
 
+### Additional exploratory checks
+
+- R01e compares absolute fixation seconds for table, window and scene remainder
+  within each equipment condition. The 18 pairwise contrasts share a Holm family.
+- R03c models zero window fixation as a binary outcome with a participant random
+  intercept. Empty event cells, singularity or convergence warnings flag all
+  coefficients for withholding. Inspect R10f before any interpretation.
+- R08e fits ordinal S3 sensitivity models with a participant random intercept.
+  The optional revision library is shared with Q06d.
+- R10e reports nine CR2 terms for viewing round interactions with WWR and
+  equipment across the two shares and their difference, with Holm adjustment.
+- R15d separates shared participants from matched trials for every modality
+  combination. Common trials must agree on WWR, equipment and round.
+
 Geometry convention: azimuth 0 is the panorama centre, which is the
 participant's forward direction at onset; positive azimuth is to the right.
 The forward field is an azimuth × elevation window (default 110° × 90°,
 configurable). Without head-pose data, R14 centres that window on each
-fixation (`gaze_centred_proxy`). This is an upper bound on window visibility
-and must be described as a proxy. Once R14a lists the head-pose columns and
+fixation (`gaze_centred_proxy`). This proxy cannot establish actual head direction or guarantee an upper bound on visibility. Once R14a lists the head-pose columns and
 their units and zero direction are confirmed, set `head_orientation` in the
 config to compute the head-based measure.
 

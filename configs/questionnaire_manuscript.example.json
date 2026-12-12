@@ -37,6 +37,7 @@
     "sd_ddof": 1,
     "reml": true,
     "emmeans_df_method": "kenward-roger",
+    "holm_family": {"wwr": "within_outcome"},
     "bootstrap_iterations": 5000,
     "bootstrap_seed": 20261212,
     "expected_eeg_valid_participants": null,

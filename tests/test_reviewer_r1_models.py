@@ -196,6 +196,10 @@ def test_python_tables(tmp_path):
     assert experience["CI_low"].item() < 0.01 < experience["CI_high"].item()
     consistency = pd.read_csv(out / "R15c_ExperienceGroup_Q1_4_cross_modality_consistency.csv", encoding="utf-8-sig")
     assert consistency["Status"].eq("consistent").all()
+    overlap = pd.read_csv(out / "R15d_cross_modality_overlap.csv")
+    combined = overlap.loc[overlap["Samples"].eq("eye_primary + questionnaire")].iloc[0]
+    assert combined["MatchedTrials"] == len(s3)
+    assert combined["ParticipantsWithMatchedTrials"] == s3["Participant"].nunique()
 
 
 def test_experience_group_conflict_between_modalities_blocks(tmp_path):
@@ -280,6 +284,11 @@ def test_r_models_require_reproduced_refits(tmp_path, contract_r):
     assert set(posthoc["area_basis"]) == {"pixel", "spherical"}
     tracking = pd.read_csv(out / "R06e_tracking_failure_tests.csv")
     assert set(tracking["outcome"]) == {"included", "valid_ratio"}
+    seconds = pd.read_csv(out / "R01e_seconds_WWR_within_equipment.csv")
+    assert len(seconds) == 18
+    assert seconds["p_holm_18"].between(0, 1).all()
+    assert len(pd.read_csv(out / "R10e_eye_round_interactions_CR2.csv")) == 9
+    assert len(pd.read_csv(out / "R08e_S3_ordinal_sensitivity.csv")) == 2
 
 
 def test_unknown_projection_is_reported_not_crashed(tmp_path):

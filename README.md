@@ -63,6 +63,10 @@ The teacher workflow's questionnaire block analyses the 42-person EEG-valid
 cohort (504 trials); for the revision this is superseded by the manuscript
 sample (53 participants, 636 trials) in `scripts/run_reviewer_revision.py
 questionnaire-manuscript` (see [docs/REVIEWER_R1_REVISION.md](docs/REVIEWER_R1_REVISION.md)).
+Run all three stages with `python scripts/run_reviewer_revision.py all --config configs/revision.local.json --run-id check01`.
+Use `--dry-run` for preflight or `--resume` to verify and reuse completed stages.
+See the run's `revision_summary.json` for limitations and `reviewer_evidence.csv` for the evidence index.
+
 Reviewer 1 eye/EEG evidence for the same revision is produced by the `r1-evidence`
 and `r1-models` subcommands of the same script. They read sealed outputs into new
 directories and leave the established stages and their reuse fingerprints untouched.

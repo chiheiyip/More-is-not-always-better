@@ -40,6 +40,17 @@ python scripts/run_teacher_analysis.py all-results `
 取代，见 [`docs/REVIEWER_R1_REVISION.md`](docs/REVIEWER_R1_REVISION.md)。
 审稿人 1 的眼动/EEG 补充证据由同一脚本的 `r1-evidence` 与 `r1-models` 子命令生成：
 只读取已封存的输出，写入新目录，不改动已有阶段及其复用指纹。
+
+三个返修阶段可通过同一份本地配置运行。先按[返修分析说明](docs/REVIEWER_R1_REVISION.md)填写路径与原稿核对值。
+将下列命令中的 `--dry-run` 去掉即可正式运行。中断后使用相同的运行编号并加上 `--resume`。
+
+```powershell
+.venv-analysis\Scripts\python.exe scripts/run_reviewer_revision.py all --config configs/revision.local.json --run-id check01 --dry-run
+```
+
+检查运行目录中的 `revision_summary.json` 和 `reviewer_evidence.csv`。
+样本名单由统计量反推、投影资料缺失或主分析与原稿不吻合时，摘要会列出相应限制。
+
 眼动主分析仍使用独立 QC 得到的 A 人样本。
 各阶段正式叙述报告采用 Markdown，机器可读表、图片、日志和代码副本
 仍按老师清单交付。

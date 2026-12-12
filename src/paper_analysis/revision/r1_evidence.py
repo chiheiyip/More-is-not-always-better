@@ -38,6 +38,7 @@ from paper_analysis.teacher.state import (
 )
 from paper_analysis.utils.io import is_truthy, read_table
 
+from .validation import compare_coefficients, require_reproduction
 from .targets import reconcile, targets_from_config
 
 STAGE = "reviewer-r1-evidence"
@@ -172,10 +173,15 @@ def fixation_seconds(trial_aoi: pd.DataFrame, qc: pd.DataFrame, trial_level: pd.
         "TrialsMissingDuration": int(trials["RecordingDuration_s"].isna().sum()),
         "TrialsNegativeNonFixation": int((trials["NonFixation_s"] < -1e-6).sum()),
         "MaxAbsConservationResidual_s": float(trials["ConservationResidual_s"].abs().max()),
-        "MaxAbsTableShareDifference": float((trials["TableShare_check"] - trial_level.set_index(
-            ["Participant", "GlobalTrialOrder"]).loc[pd.MultiIndex.from_frame(
-                trials[["Participant", "GlobalTrialOrder"]]), "TableShare"].to_numpy()).abs().max()),
     }])
+    index = pd.MultiIndex.from_frame(trials[["Participant", "GlobalTrialOrder"]])
+    sealed = trial_level.set_index(["Participant", "GlobalTrialOrder"]).loc[index]
+    for aoi_name in ("Table", "Window"):
+        field = aoi_name + "Share"
+        difference = (trials[field + "_check"] - sealed[field].to_numpy()).abs()
+        qa["MaxAbs" + field + "Difference"] = difference.max()
+        if not len(difference) or not difference.le(1e-9).all():
+            raise StageBlockedError(f"Fixation seconds do not reproduce {field}")
     return {"trials": trials, "summary": summary, "qa": qa}
 
 
@@ -243,6 +249,25 @@ def retention(mapping: pd.DataFrame, qc: pd.DataFrame, trial_level: pd.DataFrame
         "RetentionPercent": 100 * included.mean() if len(base) else np.nan,
     }])
     return {"trials": base, "by_condition": by_condition, "reasons": reason_table, "overall": overall}
+
+
+def shared_eeg_sample(frames: dict[int, pd.DataFrame]) -> pd.DataFrame:
+    keys = ["Participant", "GlobalTrialOrder"]
+    design = ["WWR", "Complexity", "Block", "OrderGroup", "ExperienceGroup"]
+    if set(frames) != set(TRIMS):
+        raise StageBlockedError("Expected four EEG onset trims")
+    reference = None
+    for trim in TRIMS:
+        frame = frames[trim]
+        if frame.empty or frame.duplicated(keys).any() or frame[keys].isna().any().any():
+            raise StageBlockedError(f"Empty, missing or duplicate EEG trial keys at trim {trim}")
+        if "onset_trim_s" in frame and not frame["onset_trim_s"].eq(trim).all():
+            raise StageBlockedError(f"Wrong onset_trim_s for trim {trim}")
+        current = frame.set_index(keys)[design].sort_index()
+        if reference is not None and not current.equals(reference):
+            raise StageBlockedError(f"EEG trial keys or design differ across trims at trim {trim}")
+        reference = current
+    return frames[0]
 
 
 def total_power_inputs(frames: dict[int, pd.DataFrame]) -> tuple[dict[int, pd.DataFrame], pd.DataFrame]:
@@ -364,12 +389,7 @@ def _verify_refit(outdir: Path, family_a: pd.DataFrame, tolerance: float) -> pd.
     refit = pd.read_csv(outdir / "R02a_refit_fixed_effects.csv")
     refit = refit.loc[refit["model"].eq("teacher_eye_ordered_beta_mixed")]
     sealed = family_a.loc[family_a["outcome"].isin(["TableShare", "WindowShare"])]
-    merged = refit.merge(sealed[["outcome", "term", "estimate"]], on=["outcome", "term"],
-                         suffixes=("_refit", "_sealed"), how="outer", indicator=True)
-    merged["abs_difference"] = (merged["estimate_refit"] - merged["estimate_sealed"]).abs()
-    merged["status"] = np.where(merged["_merge"].ne("both"), "term_mismatch",
-                                np.where(merged["abs_difference"] <= tolerance, "reproduced", "differs"))
-    return merged.drop(columns="_merge")
+    return compare_coefficients(refit, sealed, tolerance, "ordered beta", ("TableShare", "WindowShare"))
 
 
 def keys_from_outputs(results: dict[str, pd.DataFrame]) -> dict[str, float]:
@@ -468,11 +488,11 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *, r_
     summary["total_power_status"] = "derived; bands consistent"
     summary["eeg_model_dir"] = str(Path(eeg["family_factors"]).parent)
     summary["eeg_analysis_contract"] = str(eeg["contract"])
-    common_keys = set.intersection(*[set(map(tuple, f[["Participant", "GlobalTrialOrder"]].to_numpy())) for f in frames.values()])
-    eeg_common = frames[0].loc[[tuple(k) in common_keys for k in frames[0][["Participant", "GlobalTrialOrder"]].to_numpy()]]
-    results["eeg_common"] = eeg_common
-    # eeg-audit writes every trim input on the four-window complete sample, so the keys should agree.
-    summary["eeg_trim_inputs_share_keys"] = all(len(f) == len(common_keys) for f in frames.values())
+    results["eeg_common"] = shared_eeg_sample(frames)
+    eeg_common = results["eeg_common"]
+    summary["eeg_trim_inputs_share_keys"] = True
+    summary["eeg_participants"] = int(eeg_common["Participant"].nunique())
+    summary["eeg_trials"] = len(eeg_common)
     family_factors = pd.read_csv(eeg["family_factors"])
     total_tests = None
     if r_required:
@@ -480,14 +500,18 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *, r_
         invoke_r(config["rscript"], repo_root / EYE_R_SCRIPT, [str(eye["model_input"]), str(outdir)])
         refit = _verify_refit(outdir, pd.read_csv(eye["family_a"]), float(settings.get("refit_tolerance", 1e-6)))
         _write(refit, outdir / "R02e_refit_reproduction_check.csv")
-        summary["refit_status"] = "reproduced" if refit["status"].eq("reproduced").all() else "NOT_REPRODUCED"
-        if summary["refit_status"] != "reproduced":
-            raise StageBlockedError("The refitted share models do not reproduce the sealed primary "
-                                    "coefficients; contrasts are withheld (see R02e)")
+        require_reproduction(refit, outdir, ["R02b_share_WWR_contrasts.csv", "R02c_share_WWR_contrasts_CR2.csv",
+                                             "R02d_share_marginal_means.csv"])
+        summary["refit_status"] = "reproduced"
         total_tests = run_eeg_total_models(config, total_frames, eeg["contract"], outdir, repo_root)
         _write(total_tests, outdir / "R05a_total_power_factor_tests.csv")
     theta = occipital_theta_table(family_factors, total_tests)
     _write(theta, outdir / "R05b_occipital_theta_relative_absolute_total.csv")
+    expected_rows = 12 if r_required else 8
+    if (len(theta) != expected_rows or theta.duplicated(["family", "onset_trim_s"]).any()
+            or not theta.groupby("family")["onset_trim_s"].apply(lambda x: set(x) == set(TRIMS)).all()
+            or not np.isfinite(theta[["estimate_C1_minus_C0", "CI_low", "CI_high", "p"]]).all().all()):
+        raise StageBlockedError("Missing or invalid occipital theta contrasts in R05b")
     results["theta"] = theta
 
     questionnaire = None
@@ -500,6 +524,12 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *, r_
     eye_people = primary.assign(OrderGroup=primary["Participant"].map(order_lookup)) \
         if "OrderGroup" not in primary else primary
     _write(sequence_counts(eye_people, eeg_common, questionnaire), outdir / "R07_sequence_group_counts.csv")
+    sequence = (mapping.groupby(["OrderGroup", "Block", "PositionWithinBlock", "WWR", "Complexity"])
+                ["Participant"].nunique().rename("Participants").reset_index())
+    sequence["UniqueConditionAtPosition"] = ~sequence.duplicated(
+        ["OrderGroup", "Block", "PositionWithinBlock"], keep=False)
+    _write(sequence, outdir / "R07b_presentation_order_by_round.csv")
+    summary["sequence_consistent"] = bool(sequence["UniqueConditionAtPosition"].all())
 
     reconciliation = None
     manuscript = settings.get("manuscript", {})
@@ -509,6 +539,7 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *, r_
         if not r_required:
             skipped = reconciliation["Status"].eq("missing_computed_value") & reconciliation["Key"].str.contains("revision_companion")
             reconciliation.loc[skipped, "Status"] = "not_run_r_skipped"
+        summary["reconciliation"] = reconciliation["Status"].value_counts().to_dict()
         _write(reconciliation, outdir / "R09_manuscript_reconciliation.csv")
         pd.DataFrame(sorted(computed.items()), columns=["key", "value"]).to_csv(
             outdir / "R_key_results_all.csv", index=False, encoding="utf-8-sig")

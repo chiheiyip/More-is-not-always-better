@@ -206,7 +206,8 @@ def test_r_inference_produces_reconcilable_keys(tmp_path, contract_r):
     assert stage.REVISION_RLIB_ENV not in os.environ
     clmm = pd.read_csv(tmp_path / "out" / "Q06d_clmm_ordinal_models.csv", encoding="utf-8-sig")
     if summary["clmm_ordinal"]["status"] == "blocked_missing_package":
-        assert str(tmp_path / "revision-library") in clmm["library_paths"].item()
+        reported = {Path(p).resolve() for p in clmm["library_paths"].item().split("; ")}
+        assert (tmp_path / "revision-library").resolve() in reported
     else:
         assert summary["clmm_ordinal"]["ordinal_version"]
     keys = pd.read_csv(tmp_path / "out" / "Q_key_results_all.csv", encoding="utf-8-sig")
@@ -230,6 +231,8 @@ def test_r_inference_produces_reconcilable_keys(tmp_path, contract_r):
     wwr = contrasts["family"].eq("WWR_pairwise")
     assert adjust(contrasts, p, "wwr_all15")[wwr].to_numpy() == pytest.approx(
         contrasts.loc[wwr, "p.value.holm.wwr_all15"].to_numpy())
+    assert adjust(contrasts, p, "wwr_same_contrast_across_outcomes")[wwr].to_numpy() == pytest.approx(
+        contrasts.loc[wwr, "p.value.holm.wwr_across5"].to_numpy())
     assert summary["holm_family_diagnostic"]["status"] == "complete"
     diagnostic = pd.read_csv(tmp_path / "out" / "Q09b_holm_family_diagnostic.csv", encoding="utf-8-sig")
     assert diagnostic["Registered"].sum() == 1 and (diagnostic["Total"] == 1).all()

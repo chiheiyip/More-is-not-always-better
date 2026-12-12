@@ -104,7 +104,7 @@
       "manuscript": "BAE-D-26-09554 round 1",
       "reviewer_concern": "Repeated S3 administration may steer later gaze; presentation order and sequence counts are needed, plus first-round estimates with CI.",
       "action": "Report the order of each sequence and participants per sequence per modality; first-round vs full contrasts with 95% CI for eye outcomes and S1-S5.",
-      "evidence_file": "outputs/revision_runs/<run-id>/reviewer_r1_evidence/R07_sequence_group_counts.csv; outputs/revision_runs/<run-id>/reviewer_r1_models/R10a_first_round_vs_full_contrasts.csv"
+      "evidence_file": "outputs/revision_runs/<run-id>/reviewer_r1_evidence/R07_sequence_group_counts.csv; outputs/revision_runs/<run-id>/reviewer_r1_evidence/R07b_presentation_order_by_round.csv; outputs/revision_runs/<run-id>/reviewer_r1_models/R10a_first_round_vs_full_contrasts.csv"
     },
     {
       "issue_id": "BAE1_QUESTIONNAIRE_SAMPLE",
@@ -137,8 +137,8 @@
     {
       "issue_id": "BAE1_R2.4_RECRUITMENT",
       "manuscript": "BAE-D-26-09554 round 1",
-      "reviewer_concern": "Recruitment and compensation are not described.",
-      "action": "Add recruitment route and compensation.",
+      "reviewer_concern": "Clarify recruitment and report whether participants received compensation.",
+      "action": "Clarify the campus advertisement route in Section 2.2 and verify compensation from study records.",
       "evidence_file": "AUTHOR_INPUT_NEEDED: study records"
     },
     {

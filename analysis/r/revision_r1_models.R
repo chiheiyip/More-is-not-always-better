@@ -127,8 +127,81 @@ if (task == "within_s3") {
   fixed <- bind_rows_fill(fixed); robust <- bind_rows_fill(robust)
   keep <- function(frame) frame[grepl("_within10$|_between10$|_withincond10$", frame$term), , drop = FALSE]
   write_csv_utf8(fixed, file.path(outdir, "R08a_S3_gaze_fixed_effects.csv"))
+  # Sensitivity only. Estimate the within-person slope on the latent ordinal scale.
+  if (nzchar(second_input) && dir.exists(second_input)) .libPaths(c(.libPaths(), second_input))
+  ordinal_rows <- lapply(c("TableShare", "WindowShare"), function(share) {
+    if (!requireNamespace("ordinal", quietly = TRUE)) {
+      return(data.frame(predictor = share, status = "blocked_missing_package"))
+    }
+    within <- paste0(share, "_within10")
+    form <- as.formula(paste0("ordered(S3) ~ ", within, " + ", share, "_between10 + ",
+                              controls, " + (1|Participant)"))
+    tryCatch({
+      fit <- ordinal::clmm(form, data = input, link = "logit", Hess = TRUE)
+      beta <- fit$beta[[within]]
+      se <- sqrt(vcov(fit)[within, within])
+      data.frame(predictor = share, term = within, estimate = beta, std.error = se,
+                 ci_low = beta - qnorm(0.975) * se, ci_high = beta + qnorm(0.975) * se,
+                 n = nobs(fit), scale = "cumulative logit", analysis = "exploratory",
+                 status = if (fit$optRes$convergence == 0 && is.finite(se)) "fit" else "check_convergence")
+    }, error = function(e) data.frame(predictor = share, status = "fit_failed", diagnostic = conditionMessage(e)))
+  })
+  write_csv_utf8(bind_rows_fill(ordinal_rows), file.path(outdir, "R08e_S3_ordinal_sensitivity.csv"))
   write_csv_utf8(keep(robust), file.path(outdir, "R08b_S3_gaze_within_between_CR2.csv"))
   write_csv_utf8(bind_rows_fill(diagnostics), file.path(outdir, "R08c_S3_gaze_diagnostics.csv"))
+} else if (task == "eye_sensitivity") {
+  # Separate exploratory families. No coefficient here replaces a primary eye result.
+  seconds <- list(); diagnostics <- list(); interactions <- list()
+  for (outcome in c("Table_s", "Window_s", "SceneRemainder_s")) {
+    form <- as.formula(paste0(outcome, " ~ ", registered_rhs, " + (1|Participant)"))
+    # Kenward-Roger refits the ML model with REML. Keep the data symbol in scope for update().
+    fit <- tryCatch(lme4::lmer(form, data = input, REML = FALSE), error = function(e) e)
+    diagnostics[[outcome]] <- diagnostic(fit, outcome, "fixation_seconds")
+    if (inherits(fit, "error")) next
+    grid <- emmeans::emmeans(fit, ~ WWR | Complexity)
+    pairs <- as.data.frame(summary(emmeans::contrast(grid, method = wwr_pairs, adjust = "none"),
+                                   infer = c(TRUE, TRUE)))
+    pairs$outcome <- outcome
+    seconds[[outcome]] <- pairs
+  }
+  secs <- bind_rows_fill(seconds)
+  if (nrow(secs)) {
+    secs$p_holm_18 <- p.adjust(secs$p.value, "holm", n = 18L)
+    secs$analysis <- "exploratory"
+  }
+  write_csv_utf8(secs, file.path(outdir, "R01e_seconds_WWR_within_equipment.csv"))
+  input$ZeroWindow <- as.integer(input$WindowShare == 0)
+  zero <- tryCatch(lme4::glmer(as.formula(paste0("ZeroWindow ~ ", registered_rhs, " + (1|Participant)")),
+                   data = input, family = binomial(), control = lme4::glmerControl(optimizer = "bobyqa")),
+                   error = function(e) e)
+  diagnostics$zero <- diagnostic(zero, "ZeroWindow", "zero_fixation_logit")
+  if (!inherits(zero, "error")) {
+    coeff <- tidy_mixed(zero, "ZeroWindow", "zero_fixation_logit")
+    coeff$analysis <- "exploratory"
+    cells <- with(input, table(WWR, Complexity, ZeroWindow))
+    coeff$empty_outcome_cells <- sum(cells == 0)
+    if (any(cells == 0) || nzchar(diagnostics$zero$convergence) || diagnostics$zero$singular) {
+      coeff$status <- "withhold_inference_check_separation_or_convergence"
+      diagnostics$zero$status <- "check_separation_or_convergence"
+    }
+    write_csv_utf8(coeff, file.path(outdir, "R03c_zero_window_logit.csv"))
+  }
+  for (outcome in c("TableShare", "WindowShare", "RawCompetition")) {
+    form <- as.formula(paste0(outcome, " ~ ", registered_rhs,
+                             " + WWR:Block + Complexity:Block + (1|Participant)"))
+    fit <- fit_lmer(form, input)
+    diagnostics[[outcome]] <- diagnostic(fit, outcome, "round_interaction")
+    if (inherits(fit, "error")) next
+    robust <- cr2_safe(fit, outcome, "round_interaction")
+    interactions[[outcome]] <- robust[grepl(":Block|Block:", robust$term), , drop = FALSE]
+  }
+  terms <- bind_rows_fill(interactions)
+  if (nrow(terms)) {
+    terms$p_holm_9 <- p.adjust(terms$p.value, "holm", n = 9L)
+    terms$analysis <- "exploratory"
+  }
+  write_csv_utf8(terms, file.path(outdir, "R10e_eye_round_interactions_CR2.csv"))
+  write_csv_utf8(bind_rows_fill(diagnostics), file.path(outdir, "R10f_exploratory_diagnostics.csv"))
 } else if (task == "tracking") {
   input$Included <- as.integer(as.logical(input$Included))
   rhs <- "WWR * Complexity + factor(Block) + PositionWithinBlockCentered + OrderGroup"

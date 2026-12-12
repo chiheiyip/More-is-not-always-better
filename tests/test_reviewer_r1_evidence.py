@@ -85,8 +85,7 @@ def _sources(root: Path, participants: int = 18, seed: int = 5) -> Path:
         folder = eeg / "main_1_45" / f"trim_{trim}s"
         folder.mkdir(parents=True)
         frame = design.copy()
-        keep = rng.random(len(frame)) > 0.05
-        frame = frame.loc[keep | (trim == 0)].copy()
+        frame["onset_trim_s"] = trim
         for roi in stage.ROIS:
             total = rng.lognormal(3, 0.3, len(frame)) * np.where(frame["Complexity"].eq("C1"), 1.05, 1.0)
             for band, share in zip(stage.BANDS, (0.2, 0.3, 0.25)):
@@ -177,6 +176,10 @@ def test_r_contrasts_require_reproduced_refit_and_total_power_models(tmp_path, m
     # A sealed table that does not match the refit must withhold the contrasts.
     with pytest.raises(StageBlockedError, match="do not reproduce"):
         stage.run(config, tmp_path / "first", REPO, r_required=True)
+    for name in ("R02b_share_WWR_contrasts.csv", "R02c_share_WWR_contrasts_CR2.csv",
+                 "R02d_share_marginal_means.csv"):
+        assert not (tmp_path / "first" / name).exists()
+        assert (tmp_path / "first" / f"WITHHELD_{name}").is_file()
     refit = pd.read_csv(tmp_path / "first" / "R02a_refit_fixed_effects.csv")
     sealed = refit.loc[refit["model"].eq("teacher_eye_ordered_beta_mixed"), ["outcome", "term", "estimate"]]
     sealed.to_csv(Path(config["eye_stage2_dir"]) / "09_familyA_primary_models.csv", index=False)

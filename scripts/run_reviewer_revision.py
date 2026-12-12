@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -62,6 +63,13 @@ def _parser() -> argparse.ArgumentParser:
     models.add_argument("--skip-r", action="store_true",
                         help="Python tables only (geometry, window in view, R08d, R15); no mixed models")
     models.add_argument("--dry-run", action="store_true")
+    pipeline = commands.add_parser("all", help="Run questionnaire, eye/EEG evidence and revision models in order.")
+    pipeline.add_argument("--config", required=True, type=Path)
+    pipeline.add_argument("--outdir", type=Path, help="Run root, with one subdirectory per stage")
+    pipeline.add_argument("--run-id")
+    pipeline.add_argument("--resume", action="store_true", help="Reuse verified completed stages for this run")
+    pipeline.add_argument("--skip-r", action="store_true")
+    pipeline.add_argument("--dry-run", action="store_true")
     return parser
 
 
@@ -76,26 +84,41 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     import importlib
 
-    module, folder = STAGES[args.command]
-    stage = importlib.import_module(module)
-    phase = getattr(args, "phase", "all")
-
-    config = stage.load_config(args.config)
-    run_id = args.run_id or config.get("run_id") or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    outputs_root = Path(config.get("outputs_root") or REPO_ROOT / "outputs")
-    outdir = (args.outdir or outputs_root / "revision_runs" / str(run_id) / folder).resolve()
-    needs_r = phase == "all" and not args.skip_r
     try:
-        checks = stage.preflight(config)
-        from paper_analysis.teacher.runtime_lock import validate_analysis
-        checks["runtime_lock"] = validate_analysis(config, require_r=needs_r)
-        if args.dry_run:
-            print(json.dumps({"outdir": str(outdir), "phase": phase, "r_required": needs_r, **checks},
-                             ensure_ascii=False, indent=2, default=str))
-            return 0
-        options = {"phase": phase} if args.command == "questionnaire-manuscript" else {}
-        summary = stage.run(config, outdir, REPO_ROOT, r_required=needs_r, **options)
-    except StageBlockedError as exc:
+        if args.command == "all":
+            from paper_analysis.revision import pipeline as stage
+            folder = ""
+        else:
+            module, folder = STAGES[args.command]
+            stage = importlib.import_module(module)
+        config = stage.load_config(args.config)
+        run_id = args.run_id or config.get("run_id")
+        if getattr(args, "resume", False) and not (run_id or args.outdir):
+            raise StageBlockedError("--resume requires a run ID or --outdir")
+        run_id = str(run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"))
+        if run_id in (".", "..") or Path(run_id).name != run_id or ":" in run_id:
+            raise StageBlockedError("Use one directory name for --run-id")
+        outputs_root = Path(config.get("outputs_root") or REPO_ROOT / "outputs")
+        outdir = (args.outdir or outputs_root / "revision_runs" / run_id / folder).resolve()
+        phase = getattr(args, "phase", "all")
+        needs_r = phase == "all" and not args.skip_r
+        if args.command == "all":
+            summary = stage.run_all(config, outdir, REPO_ROOT, needs_r=needs_r,
+                                    resume=args.resume, dry_run=args.dry_run)
+        else:
+            checks = stage.preflight(config)
+            from paper_analysis.teacher.runtime_lock import validate_analysis
+            checks["runtime_lock"] = validate_analysis(config, require_r=needs_r)
+            if args.dry_run:
+                summary = {"phase": phase, "r_required": needs_r, **checks}
+            else:
+                options = {"phase": phase} if args.command == "questionnaire-manuscript" else {}
+                summary = stage.run(config, outdir, REPO_ROOT, r_required=needs_r, **options)
+    except subprocess.CalledProcessError as exc:
+        print(f"BLOCKED: R exited with code {exc.returncode}. Inspect the execution logs under {outdir}.",
+              file=sys.stderr)
+        return 2
+    except (StageBlockedError, OSError, ValueError, KeyError) as exc:
         print(f"BLOCKED: {exc}", file=sys.stderr)
         return 2
     print(json.dumps({"outdir": str(outdir), **summary}, ensure_ascii=False, indent=2))
