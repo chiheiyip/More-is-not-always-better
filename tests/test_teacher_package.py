@@ -123,6 +123,12 @@ def test_package_is_built_from_run_outputs_and_names_what_is_missing(run_root, t
     assert status["C01-3e"] == "Completed"                                   # derived duration present
     assert status["C04-F1"] in {"Blocked", "Not done"}                       # no ordered-beta layer here
     assert status["C00-A1"] == "Completed"                                   # rules copied
+    # The fixture scenes are equirectangular, so the sealed areas are spherical: flagged, not hidden.
+    assert status["C02-2b"] == "Needs author input"
+    formula = pd.read_excel(out / "Step02_AOI_Audit" / "02_AOI_Audit.xlsx", sheet_name="Enrichment_Formula")
+    assert formula["AreaDenominator"].iloc[0].startswith("cos(latitude)")
+    notes = (out / "Author_Writing_Notes.md").read_text(encoding="utf-8")
+    assert "{enrichment_note}" not in notes
     assert sum(summary["requirements"].values()) == len(compliance)
     assert "C04-F1" in (out / "ACCEPTANCE_CHECKLIST.md").read_text(encoding="utf-8")
     assert "C01-3e" in (step1 / "STATUS.md").read_text(encoding="utf-8")

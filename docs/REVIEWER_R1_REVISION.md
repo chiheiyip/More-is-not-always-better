@@ -335,6 +335,13 @@ repeats its command's rows, and `ACCEPTANCE_CHECKLIST.md` lists all open items.
 Finally the folder is zipped beside it (`BAE_Revision/<run-id>.zip`) and the archive
 is verified.
 
+Area basis. Command 02 takes the original enrichment denominator to be AOI pixels /
+valid scene pixels. The sealed eye pipeline uses cos(latitude)-weighted areas for scenes
+the mapping declares equirectangular. `R13_area_basis_QA` identifies the basis whose
+shares reproduce the sealed `AOIAreaShare` exactly; Step02 `Enrichment_Formula`, the
+writing note on window enrichment and requirement C02-2b follow that result, and a
+spherical basis is reported as needing the authors (manuscript Methods vs analysis).
+
 Deliberately not exported (outside the commands, or misleading): the gaze-centred
 visibility proxy (it makes "in view" follow "looked at"), R10e, R03c and R01e.
 Seconds are descriptive only: seconds = tracked time × share, so a difference in

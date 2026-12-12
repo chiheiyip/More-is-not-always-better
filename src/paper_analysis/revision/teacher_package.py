@@ -356,9 +356,9 @@ def step02(src: Source, scenes: dict[str, Any] | None) -> Step:
         "逐个多边形绘制以测量类内和类间重叠，顶点以画布像素列出。Enrichment = ln（AOI 注视份额 / AOI 面积占比），"
         "份额为零时无定义并剔除该试次，不加 epsilon 或伪常数。零注视计数与模型样本量来自眼动主样本。"
         "本步不做球面校正、头部姿态重建或窗户可见时长计算。",
-        "The original method is projected image-area normalisation; the tables give each AOI's area share per scene, "
+        "The tables name the area basis the sealed enrichment actually used (Enrichment_Formula); they give each AOI's area share per scene, "
         "overlap and boundary checks, zero-fixation counts by condition and the exact N of each model.",
-        "原方法为投影图像面积归一化；表中给出各场景 AOI 面积占比、重叠与边界核查、各条件零注视计数及每个模型的确切样本量。",
+        "表中注明封存 Enrichment 实际使用的面积基准（Enrichment_Formula），并给出各场景 AOI 面积占比、重叠与边界核查、各条件零注视计数及每个模型的确切样本量。",
         "Image-area share is not the solid angle subtended at the observer nor the time a region was in view; these "
         "three can differ in a 360-degree scene. The projection and head-pose questions await technical confirmation.",
         "图像面积占比不等于观察者所张立体角，也不等于区域处于视野内的时长；在 360° 场景中三者可能不同。"
@@ -438,18 +438,33 @@ def step02(src: Source, scenes: dict[str, Any] | None) -> Step:
     step.sheets += [_sheet("Zero_Window_by_Cond_Round", zero_window, "R03a"),
                     _sheet("Model_Sample_Size", model_n, "R03b", "Rows actually entering each of the six core models; "
                            "the companion LMMs use the same rows")]
+    sealed_basis = (str(basis_qa["SealedBasis"].dropna().iloc[0]) if basis_qa is not None and "SealedBasis" in basis_qa
+                    and basis_qa["SealedBasis"].notna().any() else "unidentified")
+    denominator = AREA_BASIS_TEXT.get(sealed_basis, "not identified: R13_area_basis_QA missing")
     formula = pd.DataFrame([
         {"Outcome": "LogTableEnrichment", "Formula": "ln(TableShare / TableAreaShare)", "LogBase": "e",
-         "AreaDenominator": "AOI pixels / valid scene pixels", "Epsilon": "none",
+         "AreaDenominator": denominator, "Epsilon": "none",
          "ZeroShare": "undefined; trial omitted from this model", "Source": "paper_analysis.teacher.eye.six_core_outcomes"},
         {"Outcome": "LogWindowEnrichment", "Formula": "ln(WindowShare / WindowAreaShare)", "LogBase": "e",
-         "AreaDenominator": "AOI pixels / valid scene pixels", "Epsilon": "none",
+         "AreaDenominator": denominator, "Epsilon": "none",
          "ZeroShare": "undefined; trial omitted from this model", "Source": "paper_analysis.teacher.eye.six_core_outcomes"},
         {"Outcome": "AdjustedCompetition", "Formula": "LogTableEnrichment - LogWindowEnrichment", "LogBase": "e",
          "AreaDenominator": "as above", "Epsilon": "none", "ZeroShare": "undefined if either share is zero",
          "Source": "paper_analysis.teacher.eye.six_core_outcomes"},
     ])
-    step.sheets.append(Sheet("Enrichment_Formula", formula, "code", "Read from the analysis code, not inferred"))
+    step.sheets.append(Sheet("Enrichment_Formula", formula, "code + R13_area_basis_QA",
+                             "Formula read from the analysis code; the area denominator is the basis whose shares "
+                             "reproduce the sealed AOIAreaShare exactly (R13_area_basis_QA)"))
+    if sealed_basis == "spherical":
+        step.unresolved.append(
+            "The sealed enrichment used cos(latitude)-weighted (spherical) area shares, because the scene mapping "
+            "declares the images equirectangular; it is not 'AOI pixels / valid scene pixels' as Command 02 assumes. "
+            "Check which one the manuscript Methods describe, and tell the supervisor before writing the R1-3 reply.")
+        step.results.append((
+            "Area basis actually used by the sealed enrichment: cos(latitude)-weighted spherical share (it reproduces "
+            "the sealed area shares exactly; the pixel share does not). Pixel shares are listed alongside.",
+            "封存 Enrichment 实际使用的面积基准：按 cos(纬度) 加权的球面面积占比（与封存面积占比完全一致，像素占比不一致）。"
+            "像素占比并列给出。"))
     if posthoc is not None and basis_qa is not None:
         sealed = basis_qa.get("SealedBasis", pd.Series(dtype=object)).dropna()
         basis = str(sealed.iloc[0]) if len(sealed) else None
@@ -1181,6 +1196,12 @@ def _id_check(src: Source) -> list[str]:
     return warnings
 
 
+AREA_BASIS_TEXT = {
+    "pixel": "AOI pixels / valid scene pixels",
+    "spherical": "cos(latitude)-weighted AOI pixels / cos(latitude)-weighted valid scene pixels (equirectangular)",
+}
+
+
 AUTHOR_NOTES = """# Writing notes for the authors / 给作者的写作建议
 
 These are suggestions, not decisions. Each states the basis and the risk.
@@ -1208,10 +1229,7 @@ These are suggestions, not decisions. Each states the basis and the risk.
    between-person factor crossed with the within-person WWR and equipment conditions (balance: Beyond_Stage1).
    分组变量为 Q1.4 乒乓球参与频率（2/2 划分，Table A.1），方法部分应如实命名。它是与个体内 WWR、设备条件交叉的个体间因素。
 
-4. **Window enrichment / 窗户 Enrichment.** In the sealed results (Step02 Enrichment_Contrasts, spherical
-   basis) the significant pairwise contrast is WWR75 vs WWR45; do not describe
-   it as a stepwise increase, which is the pattern of the unadjusted window share.
-   封存结果中（Step02 Enrichment_Contrasts，球面面积基准）显著的两两比较为 WWR75 vs WWR45，不应写成逐级增加（那是未校正窗户份额的模式）。
+4. **Window enrichment / 窗户 Enrichment.** {enrichment_note}
 
 5. **Occipital theta / 枕叶 θ.** State in the abstract that it comes from the post hoc factor-level analysis, and
    that the four onset trims reuse overlapping data from the same participants and trials (robustness to
@@ -1239,6 +1257,26 @@ def _provenance(run_root: Path, repo_commit: str | None, repo_root: Path) -> dic
             sessions[stage] = session
     return {"run_id": run_root.name, "repo_commit": repo_commit, "repo_root": repo_root, "manifests": manifests,
             "r_sessions": sessions}
+
+
+def _enrichment_note(src: Source) -> str:
+    """Item 4 of the writing notes, from this run's sealed-basis WWR post hoc (Holm over three pairs)."""
+    qa = src.csv("models", "R13_area_basis_QA.csv")
+    posthoc = src.csv("models", "R13b_enrichment_WWR_posthoc_by_area_basis.csv")
+    if qa is None or posthoc is None or "SealedBasis" not in qa:
+        return ("Not written: the area-basis QA or the enrichment post hoc is missing from this run.\n"
+                "   未生成：本次运行缺少面积基准核查或 Enrichment 事后比较。")
+    basis = str(qa["SealedBasis"].iloc[0])
+    rows = posthoc.loc[posthoc["area_basis"].eq(basis) & posthoc["outcome"].eq("LogWindowEnrichment")]
+    hits = rows.loc[pd.to_numeric(rows["p.value"], errors="coerce").lt(0.05), "contrast"].astype(str).tolist()
+    listed = ", ".join(hits) if hits else "none"
+    stepwise = len(hits) == len(rows) == 3
+    return (f"In this run (Step02 Enrichment_Contrasts, sealed {basis} area basis) the window-enrichment WWR "
+            f"contrasts with Holm p < .05 are: {listed}. "
+            + ("All three pairs differ." if stepwise else "Describe exactly these pairs; a stepwise increase with "
+               "WWR (the pattern of the unadjusted window share) would need all three.")
+            + f"\n   本次运行（Step02 Enrichment_Contrasts，封存的 {basis} 面积基准）窗户 Enrichment 的 WWR 两两比较中 Holm p < .05 的为："
+            f"{listed}。" + ("三对均有差异。" if stepwise else "按这几对如实描述；写成随 WWR 逐级增加（未校正窗户份额的模式）需要三对都有差异。"))
 
 
 def _pending_files(src: Source) -> pd.DataFrame:
@@ -1293,7 +1331,8 @@ def export(run_root: str | Path, outdir: str | Path, *, scenes: dict[str, Any] |
         (out / "REVISION_RULES.md").write_text(
             "# REVISION_RULES\n\nPlace the supervisor's Command 00 text here (pass --rules to copy it).\n",
             encoding="utf-8")
-    (out / "Author_Writing_Notes.md").write_text(AUTHOR_NOTES, encoding="utf-8")
+    (out / "Author_Writing_Notes.md").write_text(AUTHOR_NOTES.replace("{enrichment_note}", _enrichment_note(src)),
+                                                 encoding="utf-8")
     warnings = _id_check(src)
     reconciliation = src.csv("evidence", "R09_manuscript_reconciliation.csv")
     context = Context(out=out, steps={s.folder: s for s in steps}, status=statuses, rules_copied=rules_copied,

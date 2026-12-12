@@ -282,6 +282,17 @@ def _sequence_samples(ctx: Context) -> Result:
             "questionnaire stage; the 'all' stage passes it to the evidence stage)") if missing else ("Completed", "registered, eye and questionnaire samples")
 
 
+def _area_basis(ctx: Context) -> Result:
+    found = _find(ctx, "Step02_AOI_Audit", "Area_Basis_QA")
+    if found is None or "SealedBasis" not in found.frame:
+        return "Blocked", "R13_area_basis_QA not in this run"
+    basis = str(found.frame["SealedBasis"].iloc[0])
+    if basis == "pixel":
+        return "Completed", "sealed area shares = AOI pixels / valid scene pixels, as Command 02 states"
+    return "Needs author input", (f"sealed area shares are the {basis} basis (they reproduce AOIAreaShare exactly), "
+                                  "not the pixel ratio Command 02 assumes; confirm what the manuscript Methods say")
+
+
 # ---------------------------------------------------------------- the list
 S1, S2, S3, S4, S5 = ("Step01_Absolute_TFD", "Step02_AOI_Audit", "Step03_EyeTracking_QC", "Step04_First_Round",
                       "Step05_Subjective_Gaze_Matching")
@@ -429,7 +440,10 @@ REQUIREMENTS: list[dict[str, Any]] = [
          check=all_of(sheet(S2, "Zero_Fixation_Summary", ("DecidableTrials", "UndecidableTrials", "ZeroTrials")),
                       sheet(S2, "Zero_Fixation_Trials")), Risk=""),
     dict(ID="C02-2b", Command="02", En="Enrichment formulas: log base, area denominator, epsilon, zero handling",
-         Zh="Enrichment 公式", check=sheet(S2, "Enrichment_Formula"), Risk=""),
+         Zh="Enrichment 公式", check=all_of(sheet(S2, "Enrichment_Formula"), _area_basis),
+         Risk="Command 02 takes the original denominator to be 'AOI pixels / valid scene pixels'. If the sealed run "
+              "used cos(latitude)-weighted areas, the manuscript Methods, the R1-3 reply and the supervisor's premise "
+              "must be reconciled before writing."),
     dict(ID="C02-2c", Command="02", En="N, trials, zero and missing exclusions of the six core models and companions",
          Zh="模型样本量", check=sheet(S2, "Model_Sample_Size", ("Trials", "Participants", "ExcludedNonFinite")),
          Risk=""),
