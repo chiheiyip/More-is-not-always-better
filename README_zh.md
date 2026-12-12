@@ -33,8 +33,10 @@ python scripts/run_teacher_analysis.py all-results `
 样本按眼动 Stage 1+2 QC 独立确定；EEG 有效样本只用于精确
 `Participant × GlobalTrialOrder` 共同试次敏感性。高低经验组统一使用
 仓库 Q1.4 规则生成的 `ExperienceGroup`，不使用 ExerciseFrequency。
-问卷正式分析使用 EEG 有效的 42 人/504试次，并从最新总问卷工作簿
-重新准备；眼动主分析仍使用独立 QC 得到的 A 人样本。
+老师流程中的问卷部分使用 EEG 有效的 42 人/504 试次；返修阶段已由论文口径
+（53 人/636 试次）的 `scripts/run_reviewer_revision.py questionnaire-manuscript`
+取代，见 [`docs/REVIEWER_R1_REVISION.md`](docs/REVIEWER_R1_REVISION.md)。
+眼动主分析仍使用独立 QC 得到的 A 人样本。
 各阶段正式叙述报告采用 Markdown，机器可读表、图片、日志和代码副本
 仍按老师清单交付。
 

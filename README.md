@@ -56,9 +56,11 @@ and figure/source-data QA. The same step can be run independently with
 The real eye design contains 12 scenes and 12 AOI definitions. No workflow
 collapses these to nine. Eye eligibility is independent of EEG eligibility;
 the EEG-valid eye sensitivity uses the exact participant-by-trial intersection.
-The formal questionnaire analysis is rebuilt from the current workbook on the
-42-person EEG-valid cohort (504 trials), while the eye primary analysis retains
-the independently QC-qualified A-person cohort.
+The teacher workflow's questionnaire block analyses the 42-person EEG-valid
+cohort (504 trials); for the revision this is superseded by the manuscript
+sample (53 participants, 636 trials) in `scripts/run_reviewer_revision.py
+questionnaire-manuscript` (see [docs/REVIEWER_R1_REVISION.md](docs/REVIEWER_R1_REVISION.md)).
+The eye primary analysis retains the independently QC-qualified A-person cohort.
 Formal stage narratives are delivered as Markdown alongside machine-readable
 Excel/CSV tables, figures and logs.
 
