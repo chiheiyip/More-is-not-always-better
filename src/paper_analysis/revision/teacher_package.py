@@ -9,7 +9,7 @@ drawn by standalone scripts that read only the workbook, README.md and STATUS.md
 
 Scope follows the agreed triage: Stage 1 steps 01-05 hold descriptive and audit
 material; model-based results that answer a reviewer point directly go to
-``Beyond_Stage1`` for the supervisor to decide on. Missing sources are reported as
+``Beyond_Stage1`` (category 2: additional work, registered in ``Additional_Work.xlsx``). Missing sources are reported as
 Blocked; empty tables never stand in for results.
 """
 from __future__ import annotations
@@ -939,14 +939,15 @@ def beyond_stage1(src: Source) -> Step:
     sheets.append(_sheet("Retention_WWR_test", tests, "R06e", "R1-6: the one prespecified test of WWR on retention "
                          "and on the valid-tracking ratio (likelihood ratio, WWR main + interaction)"))
     step = Step(
-        "Beyond_Stage1", "Beyond_Stage1.xlsx", "Results beyond Stage 1 (for the supervisor's decision)",
-        "超出第一阶段的结果（供老师决定是否纳入）", "R1-1, R1-2, R1-5, R1-6, R2",
+        "Beyond_Stage1", "Beyond_Stage1.xlsx", "Additional work beyond the Stage 1 commands",
+        "超出第一阶段命令的额外工作", "R1-1, R1-2, R1-5, R1-6, R2",
         "Each sheet answers a reviewer request that needs a model. All come from refits verified against the sealed "
         "coefficients. Variants not prespecified are deliberately left out.",
         "每个工作表回答一项需要模型的审稿要求，均来自已与封存系数核对的重拟合。未预先设定的变体有意不纳入。",
         "See the note of each sheet.", "见各工作表说明。",
-        "Not part of the supervisor's Stage 1; included so the decision can be made with the results at hand.",
-        "不属于老师第一阶段范围；附上以便在掌握结果的情况下决定。",
+        "Not asked for by the Stage 1 commands. Additional_Work.xlsx gives, for each sheet, the reviewer point, "
+        "why it advances the paper, which command scope it goes beyond, the basis and the risk.",
+        "不在第一阶段命令范围内。Additional_Work.xlsx 逐项说明对应审稿意见、对论文的作用、超出哪条命令范围、依据和风险。",
         sheets=sheets)
     step.result_table = pd.DataFrame([{"Sheet": s.name, "Note": s.note, "Available": not _is_blocked(s.frame)}
                                       for s in sheets])
@@ -1382,6 +1383,169 @@ def _pending_files(src: Source) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+# Category 2 of the delivery: work the Stage 1 commands did not ask for, kept because it advances the revision.
+# Each entry names the reviewer point, what it does for the paper, which command scope it goes beyond (by
+# section, not quoted), the basis for doing it anyway, and the risk. "Where" lists the package sheets or files.
+ADDITIONAL_WORK = (
+    dict(ID="A01", Item="Fixation seconds per valid-tracking second", Reviewer="R1-1",
+         Where=("Step01_Absolute_TFD", "Trial_Data", "Table_per_ValidTracking"),
+         Scope="Command 01 asks for absolute seconds; this is added alongside, not instead",
+         Advances="Separates gaze allocation from tracking quality when absolute seconds are compared.",
+         Advances_zh="把注视分配与追踪质量分开，便于解释绝对秒数的差异。",
+         Basis="Retained trials have 60-100% valid tracking, so absolute seconds scale partly with tracking "
+               "quality rather than attention.",
+         Basis_zh="保留试次的有效追踪率在 60%–100% 之间，绝对秒数部分随追踪质量而非注意变化。",
+         Risk="A ratio, not a duration: report it as supplementary to the absolute seconds.",
+         Risk_zh="这是比率而非时长，应作为绝对秒数的补充报告。"),
+    dict(ID="A02", Item="Table-share WWR contrasts with 95% CI", Reviewer="R1-1",
+         Where=("Beyond_Stage1", "TableShare_WWR_contrasts", "TableShare_WWR_contrasts_CR2"),
+         Scope="Usage note section 06 defers inferential tests of TFD; these are share contrasts",
+         Advances="Gives the upper bound needed to claim no measurable loss of table gaze (writing note 1).",
+         Advances_zh="为“未测到球台注视减少”提供 CI 上限（写作建议第 1 条依赖它）。",
+         Basis="Post hoc contrasts of the sealed Table 2 primary and companion models; no new model.",
+         Basis_zh="来自已封存的 Table 2 主模型和伴随模型的事后对比，未新建模型。",
+         Risk="Low. An absence claim must rest on the CI, not on p > .05.",
+         Risk_zh="低。“未减少”的结论应以 CI 为依据，而不是 p > .05。"),
+    dict(ID="A03", Item="S3 within/between-person models", Reviewer="R1-2",
+         Where=("Beyond_Stage1", "S3_within_person_CR2", "S3_within_person_ordinal"),
+         Scope="Command 05 and usage note section 06 defer the formal within-person model",
+         Advances="Answers the reviewer's central question on the subjective-attention link.",
+         Advances_zh="回答审稿人关于主观注意与眼动关联的核心问题。",
+         Basis="Primary model (random intercept, CR2) designated in the repository documentation before the "
+               "real-data run; it controls WWR x equipment, group, gender, round, position and sequence, the "
+               "direction the supervisor named for the later analysis.",
+         Basis_zh="主模型（随机截距 + CR2）在跑真实数据前已写入仓库文档；控制 WWR×设备、组别、性别、轮次、位置和序列，"
+                  "与老师提出的后续控制方向一致。",
+         Risk="If the supervisor specifies a different model, that specification is primary and this one becomes "
+              "a sensitivity analysis. Fix the specification before reading these results, so that the model is "
+              "not chosen from them.",
+         Risk_zh="若老师另定模型，以老师的设定为主，此处降为敏感性分析。建议先确定设定再看这些结果，避免依结果选模型。"),
+    dict(ID="A04", Item="Repetition drift of gaze (round and position terms)", Reviewer="R1-6",
+         Where=("Beyond_Stage1", "S3_repetition_drift"),
+         Scope="Outside the five commands; existing coefficients only",
+         Advances="Tests whether asking S3 after each scene steered later gaze towards the table.",
+         Advances_zh="检验每个场景后询问 S3 是否让后续注视偏向球台。",
+         Basis="Round and position terms of the registered full-sample models; nothing refitted.",
+         Basis_zh="取自已登记完整样本模型的轮次和位置系数，未重新拟合。",
+         Risk="Low.", Risk_zh="低。"),
+    dict(ID="A05", Item="WWR test on retention and valid tracking", Reviewer="R1-6",
+         Where=("Beyond_Stage1", "Retention_WWR_test"),
+         Scope="Command 03 excludes a retained GLMM; usage note section 06 defers missingness models",
+         Advances="Answers whether exclusions depend on condition, which descriptive tables cannot test.",
+         Advances_zh="回答排除是否与条件有关；描述性表格无法检验这一点。",
+         Basis="One prespecified likelihood-ratio test; the descriptive retention tables remain the main evidence.",
+         Basis_zh="只做一项预设的似然比检验；描述性保留率表仍是主要证据。",
+         Risk="Limited power: a non-significant test is not evidence that data are missing at random.",
+         Risk_zh="检验功效有限：不显著不等于数据完全随机缺失。"),
+    dict(ID="A06", Item="Occipital theta on relative, absolute and total power", Reviewer="R1-5",
+         Where=("Beyond_Stage1", "EEG_theta_rel_abs_total", "EEG_total_power_QA"),
+         Scope="Command 00 and usage note section 06 leave EEG out of Stage 1",
+         Advances="Shows whether the relative-power effect reflects a change in total power.",
+         Advances_zh="说明相对功率效应是否来自总功率变化。",
+         Basis="Post hoc, on the sealed EEG common sample; it does not touch the eye-tracking results.",
+         Basis_zh="事后分析，使用已封存的 EEG 共同样本，不影响眼动结果。",
+         Risk="The supervisor may schedule EEG separately; keep the post hoc label.",
+         Risk_zh="老师可能另排 EEG 阶段；必须保留“post hoc”标注。"),
+    dict(ID="A07", Item="Experience group (Q1.4) terms and balance", Reviewer="R2",
+         Where=("Beyond_Stage1", "ExperienceGroup_terms", "ExperienceGroup_balance"),
+         Scope="Reviewer 2 is outside the Stage 1 commands (R1 only)",
+         Advances="Answers Reviewer 2 on the grouping variable with numbers already computed.",
+         Advances_zh="用已有结果回答审稿人 2 关于分组变量的问题。",
+         Basis="Collected existing terms and a balance table; no new model.",
+         Basis_zh="汇总已有系数和平衡表，未新建模型。",
+         Risk="Low.", Risk_zh="低。"),
+    dict(ID="A08", Item="Writing notes for the authors", Reviewer="R1-1 to R1-6, R2",
+         Where=("Author_Writing_Notes.md",),
+         Scope="Not requested; suggestions, not analyses",
+         Advances="Turns the results into wording that answers each point.",
+         Advances_zh="把结果转成回应各条意见的措辞。",
+         Basis="Each note states its basis and the risk of leaving the text unchanged.",
+         Basis_zh="每条写明依据以及不改的风险。",
+         Risk="Suggestions only; the authors decide.", Risk_zh="仅为建议，由作者决定。"),
+)
+
+# Category 2b: points where we question the commands or the manuscript, with the basis and the risk.
+COMMAND_QUESTIONS = (
+    dict(ID="Q01", Topic="Primary exclusion reason", Command="03",
+         Point="The command asks for one primary reason per excluded trial but gives no rule; the original QC "
+               "applies all criteria jointly. We applied the proposed hierarchy in Step03 (PrimaryReasonRule).",
+         Point_zh="命令要求每个被排除试次给出一个主要原因，但没有给规则；原 QC 是所有标准同时判定。Step03 按我们提出的层级给出（PrimaryReasonRule）。",
+         Risk="Counts by primary reason depend on the order; please confirm or replace it.",
+         Risk_zh="按主要原因的计数取决于层级顺序，请老师确认或另定。"),
+    dict(ID="Q02", Topic="Absolute seconds and tracking quality", Command="01",
+         Point="Absolute seconds of retained trials depend on valid tracking (60-100%). Valid tracking duration "
+               "is reported only when the sampling interval is stable (CV <= 5%), otherwise NA with the reason.",
+         Point_zh="保留试次的绝对秒数受有效追踪率（60%–100%）影响。有效追踪时长只在采样间隔稳定（CV ≤ 5%）时给出，否则为 NA 并注明原因。",
+         Risk="Comparing absolute seconds across conditions without A01 can mix attention with tracking quality.",
+         Risk_zh="不参考 A01 就比较各条件的绝对秒数，可能把注意与追踪质量混在一起。"),
+    dict(ID="Q03", Topic="R1-2 needs a model", Command="05",
+         Point="The command stops at matched data, but the reviewer asks for the association itself. The matched "
+               "data are ready (Step05) and a model designated before the real-data run exists (A03).",
+         Point_zh="命令只做到数据匹配，但审稿人要的是关联本身。匹配数据已就绪（Step05），且有跑数据前就设定的模型（A03）。",
+         Risk="Delaying the model delays the answer to the reviewer's central point; fix the specification first.",
+         Risk_zh="推迟建模会推迟对核心意见的回应；建议先确定模型设定。"),
+    dict(ID="Q04", Topic="Retention needs a test", Command="03",
+         Point="The command excludes a retention model, but descriptive rates cannot show whether exclusions "
+               "depend on condition. One prespecified test is provided (A05).",
+         Point_zh="命令不拟合保留模型，但描述性保留率无法说明排除是否与条件有关。我们提供了一项预设检验（A05）。",
+         Risk="Without a test, the reviewer's question on selective exclusion remains open.",
+         Risk_zh="没有检验，审稿人关于选择性排除的问题仍悬而未决。"),
+    dict(ID="Q05", Topic="Questionnaire Holm family not stated", Command="manuscript 2.7.3",
+         Point="The Methods say only that Holm was applied within prespecified questionnaire families. "
+               "WWR family used in this run: {family}. Every other questionnaire contrast is adjusted across S1-S5.",
+         Point_zh="方法部分只写了在预设的问卷检验族内做 Holm 校正。本次运行的 WWR 校正族：{family}。其余问卷对比均在 S1–S5 之间校正。",
+         Risk="Unstated families invite a request to recompute; add one sentence naming the family.",
+         Risk_zh="不写明校正族，容易被要求重算；建议补一句写明。"),
+)
+
+
+def _register_status(entry: dict, out: Path, steps: dict[str, "Step"]) -> str:
+    where = entry["Where"]
+    if len(where) == 1:
+        return "Included" if (out / where[0]).is_file() else "Not available: file not written"
+    step = steps.get(where[0])
+    if step is None:
+        return "Not available: step not built"
+    if where[0] == "Step01_Absolute_TFD":
+        sheet = next((s for s in step.sheets if s.name == where[1]), None)
+        ok = sheet is not None and not _is_blocked(sheet.frame) and where[2] in sheet.frame.columns
+        return "Included" if ok else "Not available: column absent from the source run"
+    sheets = {s.name: s for s in step.sheets}
+    blocked = [name for name in where[1:] if name not in sheets or _is_blocked(sheets[name].frame)]
+    if not blocked:
+        return "Included"
+    if len(blocked) < len(where) - 1:
+        return "Partial: not available - " + ", ".join(blocked)
+    return "Not available: source files missing from the run (see the sheet's reason)"
+
+
+def _questionnaire_wwr_family(src: Source) -> str:
+    contrasts = src.csv("questionnaire", "Q05e_contrasts_holm.csv")
+    if contrasts is None or not {"family", "holm_family"}.issubset(contrasts.columns):
+        return "not recorded in this run (questionnaire stage output absent)"
+    values = contrasts.loc[contrasts["family"].eq("WWR_pairwise"), "holm_family"].dropna().astype(str).unique()
+    return ", ".join(sorted(values)) or "not recorded in this run"
+
+
+def additional_work(out: Path, steps: dict[str, "Step"], family: str = "not recorded in this run"
+                    ) -> tuple[pd.DataFrame, pd.DataFrame]:
+    rows = []
+    for entry in ADDITIONAL_WORK:
+        where = entry["Where"]
+        location = where[0] if len(where) == 1 else f"{where[0]}: " + ", ".join(where[1:])
+        rows.append({"ID": entry["ID"], "Item": entry["Item"], "Reviewer point": entry["Reviewer"],
+                     "Where": location, "Beyond which command scope": entry["Scope"],
+                     "Status": _register_status(entry, out, steps),
+                     "Why it advances the paper": entry["Advances"], "作用": entry["Advances_zh"],
+                     "Basis": entry["Basis"], "依据": entry["Basis_zh"],
+                     "Risk": entry["Risk"], "风险": entry["Risk_zh"]})
+    questions = pd.DataFrame([{"ID": q["ID"], "Topic": q["Topic"], "Command or text": q["Command"],
+                               "Point": q["Point"].replace("{family}", family),
+                               "说明": q["Point_zh"].replace("{family}", family), "Risk": q["Risk"], "风险": q["Risk_zh"]}
+                              for q in COMMAND_QUESTIONS])
+    return pd.DataFrame(rows), questions
+
+
 def export(run_root: str | Path, outdir: str | Path, *, scenes: dict[str, Any] | None = None,
            rules: str | Path | None = None, python: str | None = None, repo_commit: str | None = None,
            repo_root: str | Path | None = None, pseudonymize: bool = True) -> dict:
@@ -1429,6 +1593,9 @@ def export(run_root: str | Path, outdir: str | Path, *, scenes: dict[str, Any] |
             encoding="utf-8")
     (out / "Author_Writing_Notes.md").write_text(AUTHOR_NOTES.replace("{enrichment_note}", _enrichment_note(src)),
                                                  encoding="utf-8")
+    register, questions = additional_work(out, {s.folder: s for s in steps}, _questionnaire_wwr_family(src))
+    write_workbook(out / "Additional_Work.xlsx", [Sheet("Additional_Work", register, "generated"),
+                                                  Sheet("Questions_on_Commands", questions, "generated")], audit)
     if codes:
         warnings = [f"original participant code left in {hit}" for hit in leak_check(out, codes)]
     else:
@@ -1452,7 +1619,11 @@ def export(run_root: str | Path, outdir: str | Path, *, scenes: dict[str, Any] |
         with (out / folder / "STATUS.md").open("a", encoding="utf-8") as handle:
             handle.write("\n".join(lines) + "\n")
     lines = ["# BAE_Revision - acceptance checklist", "", f"Revision run: `{run_root.name}`; generated {generated}; "
-             f"repository commit {repo_commit or 'unknown'}.", "", "## Supervisor requirements", "",
+             f"repository commit {repo_commit or 'unknown'}.", "",
+             "The delivery has two parts: (1) what the supervisor's commands asked for, with the reason for "
+             "anything not completed; (2) work we added because it advances the revision, each with its basis "
+             "and risk, followed by the points where we question the commands or the manuscript.", "",
+             "## Part 1 - Supervisor requirements", "",
              "Every requirement of Commands 00-05 is listed in `Command_Compliance.xlsx` with its status, the "
              "evidence or the reason, and the risk. Status counts: "
              + ", ".join(f"{k} {v}" for k, v in counts.items()) + ".", "",
@@ -1467,11 +1638,25 @@ def export(run_root: str | Path, outdir: str | Path, *, scenes: dict[str, Any] |
               "characters, header frozen, filters on, no merged cells; the ZIP is read back after writing.", ""]
     if warnings:
         lines += ["## Privacy warnings", ""] + [f"- {w}" for w in warnings] + [""]
-    lines += ["## Beyond Stage 1", "", "`Beyond_Stage1/` holds model-based results that answer reviewer points "
-              "directly (not requested by the Stage 1 commands); include them only if the supervisor agrees.", "",
-              "Not exported (outside the commands, judged not to advance the revision): round-interaction and "
+    lines += ["## Part 2 - Additional work", "",
+              "Not asked for by the Stage 1 commands; kept because each item advances the revision. "
+              "`Additional_Work.xlsx` gives the full basis and risk, in English and Chinese.", "",
+              "| ID | Item | Reviewer | Where | Beyond which command scope | Status | Risk |",
+              "|---|---|---|---|---|---|---|"]
+    lines += [f"| {r['ID']} | {r['Item']} | {r['Reviewer point']} | {r['Where']} | {r['Beyond which command scope']} "
+              f"| {r['Status']} | {r['Risk']} |" for _, r in register.iterrows()]
+    lines += ["", "Not exported (outside the commands, judged not to advance the revision): round-interaction and "
               "zero-window logit models (R10e, R03c), the seconds LMM (R01e) and the gaze-centred visibility "
-              "proxy (R14), which makes 'in view' follow 'looked at'.", ""]
+              "proxy (R14), which makes 'in view' follow 'looked at'.", "",
+              "## Part 3 - Questions on the commands and the manuscript", "",
+              "| ID | Topic | Command or text | Point | Risk |", "|---|---|---|---|---|"]
+    lines += [f"| {q['ID']} | {q['Topic']} | {q['Command or text']} | {q['Point']} | {q['Risk']} |"
+              for _, q in questions.iterrows()]
+    deviated = compliance.loc[compliance["Status"].isin(["Deviated", "Needs author input"])]
+    if len(deviated):
+        lines += ["", "Requirements we deviated from or that need author input (reasons in Part 1): "
+                  + ", ".join(deviated["ID"].astype(str)) + "."]
+    lines += [""]
     (out / "ACCEPTANCE_CHECKLIST.md").write_text("\n".join(lines), encoding="utf-8")
     import zipfile
 

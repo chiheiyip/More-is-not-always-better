@@ -316,7 +316,7 @@ text to `REVISION_RULES.md`; that text is not stored in this repository.
 | `Step03_EyeTracking_QC` | R1-6 | R06a–R06d, R06r, R06t, R07, R07b |
 | `Step04_First_Round` | R1-6 | R10_input, R10a–R10d, R10g–R10k |
 | `Step05_Subjective_Gaze_Matching` | R1-2 (data preparation only) | R08m, R08f–R08h, R15d, R01f, Q03, Q05 |
-| `Beyond_Stage1` | model-based answers for the supervisor's decision | R02b–c, R04, R05b, R08b, R08e, R10g (Block and position terms), R06e, R15a–b |
+| `Beyond_Stage1` | additional work (category 2), registered in `Additional_Work.xlsx` | R02b–c, R04, R05b, R08b, R08e, R10g (Block and position terms), R06e, R15a–b |
 
 Each step has one workbook (data and statistics sheets, one `FigXX_Data` sheet per
 figure, `Data_Dictionary`, `Audit_Log` with the SHA-256 of every source file and
@@ -340,6 +340,16 @@ was just written (sheets, columns, figures, files, reproduction checks); only it
 the package deliberately does not follow, or that need the authors, carry a fixed
 status with the reason (`Deviated`, `Needs author input`). Each step's `STATUS.md`
 repeats its command's rows, and `ACCEPTANCE_CHECKLIST.md` lists all open items.
+The delivery has two categories. Category 1 is what the commands asked for:
+`Command_Compliance.xlsx`, with the reason for every item not completed. Category 2
+is work we added because it advances the revision. `Additional_Work.xlsx` registers
+each item (sheet `Additional_Work`): the reviewer point, why it advances the paper,
+which command scope it goes beyond, the basis, the risk, and whether this run
+produced it. Its sheet `Questions_on_Commands` lists the points where we question
+a command or the manuscript, each with the basis and the risk.
+`ACCEPTANCE_CHECKLIST.md` follows the same order (Part 1 requirements, Part 2
+additional work, Part 3 questions). The register is code: rerunning the export
+rebuilds it, so it is never edited by hand inside a package.
 Finally the folder is zipped beside it (`BAE_Revision/<run-id>.zip`) and the archive
 is verified.
 

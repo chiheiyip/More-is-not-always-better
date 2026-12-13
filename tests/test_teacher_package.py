@@ -133,10 +133,29 @@ def test_package_is_built_from_run_outputs_and_names_what_is_missing(run_root, t
     assert "C04-F1" in (out / "ACCEPTANCE_CHECKLIST.md").read_text(encoding="utf-8")
     assert "C01-3e" in (step1 / "STATUS.md").read_text(encoding="utf-8")
 
+    # Category 2: every added item carries its reviewer point, scope, basis and risk; Part 3 lists questions.
+    register = pd.read_excel(out / "Additional_Work.xlsx", sheet_name="Additional_Work")
+    assert register["ID"].tolist() == [f"A{i:02d}" for i in range(1, len(register) + 1)]
+    for column in ("Reviewer point", "Beyond which command scope", "Basis", "依据", "Risk", "风险", "Status"):
+        assert register[column].astype(str).str.len().gt(0).all(), column
+    by_id = register.set_index("ID")["Status"]
+    assert by_id["A01"] == "Included" and by_id["A08"] == "Included"
+    assert by_id.str.match(r"^(Included|Partial|Not available)").all()
+    questions = pd.read_excel(out / "Additional_Work.xlsx", sheet_name="Questions_on_Commands")
+    assert len(questions) and questions["Risk"].astype(str).str.len().gt(0).all()
+    holm_point = questions.set_index("ID").loc["Q05", "Point"]
+    assert "WWR family used in this run:" in holm_point and "{family}" not in holm_point
+    checklist = (out / "ACCEPTANCE_CHECKLIST.md").read_text(encoding="utf-8")
+    for heading in ("## Part 1 - Supervisor requirements", "## Part 2 - Additional work",
+                    "## Part 3 - Questions on the commands and the manuscript"):
+        assert heading in checklist
+    assert "only if the supervisor agrees" not in checklist
+
     import zipfile
     with zipfile.ZipFile(summary["archive"]) as handle:
         names = handle.namelist()
     assert "BAE_Revision/Command_Compliance.xlsx" in names
+    assert "BAE_Revision/Additional_Work.xlsx" in names
     assert "BAE_Revision/Step01_Absolute_TFD/01_Absolute_TFD.xlsx" in names
 
 
