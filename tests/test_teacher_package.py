@@ -213,6 +213,42 @@ def test_participant_codes_are_replaced_everywhere(run_root, tmp_path):
     assert compliance.loc["C00-A8", "Status"] == "Completed"
 
 
+def test_numeric_participant_codes_are_replaced_and_checked(run_root, tmp_path):
+    run, _ = run_root
+    numbered = tmp_path / "run"
+    shutil.copytree(run, numbered)
+    status = pd.read_csv(numbered / "reviewer_r1_evidence" / "R06d_eye_trial_status.csv", encoding="utf-8-sig")
+    numbers = {code: 101 + i for i, code in enumerate(sorted(status["Participant"].astype(str).unique()))}
+    for csv in numbered.rglob("*.csv"):
+        frame = pd.read_csv(csv, encoding="utf-8-sig")
+        if "Participant" in frame:
+            frame["Participant"] = frame["Participant"].astype(str).map(lambda v: numbers.get(v, v))
+            frame.to_csv(csv, index=False, encoding="utf-8-sig")
+    out = tmp_path / "pkg"
+    summary = teacher_package.export(numbered, out)
+    assert summary["privacy_warnings"] == []
+    trials = pd.read_excel(out / "Step01_Absolute_TFD" / "01_Absolute_TFD.xlsx", sheet_name="Trial_Data")
+    assert trials["Participant"].astype(str).str.match(r"P\d+$").all()
+
+
+def test_leak_check_finds_numeric_codes_name_columns_and_word_reports(tmp_path):
+    import docx
+
+    out = tmp_path / "pkg"
+    out.mkdir()
+    pd.DataFrame({"Participant": [101, 102], "Name": ["a", "b"], "Value": [101, 7]}).to_excel(
+        out / "sheet.xlsx", index=False)
+    document = docx.Document()
+    document.add_paragraph("Excluded: 测试甲乙")
+    document.save(str(out / "report.docx"))
+    (out / "figure.svg").write_text("<svg><text>测试甲乙</text></svg>", encoding="utf-8")
+    found = teacher_package.leak_check(out, {"101": "P01", "102": "P02", "测试甲乙": "P03"})
+    assert any("column 'Participant' holds 2 original numeric code(s)" in f for f in found)
+    assert any("column 'Name' looks like a name column" in f for f in found)
+    assert any(f.startswith("report.docx") for f in found) and any(f.startswith("figure.svg") for f in found)
+    assert not any("column 'Value'" in f for f in found)       # ordinary numbers are not codes
+
+
 def test_primary_reason_follows_the_proposed_hierarchy():
     assert teacher_package._primary_reason("attention_share_conservation_failed") == \
         "attention_share_conservation_failed"

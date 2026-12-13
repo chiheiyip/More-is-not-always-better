@@ -253,7 +253,9 @@ def _privacy(ctx: Context) -> Result:
     if ctx.privacy_warnings:
         return "Needs author input", "; ".join(ctx.privacy_warnings)
     return "Completed", ("participant codes replaced by P01, P02, ... throughout (no original code found in any "
-                         "workbook or text file); the code map is kept beside the package, not in it")
+                         "workbook cell, Word report, SVG or text file, and no name-like column); the code map is "
+                         "kept beside the package, not in it. Free-text fields are not machine-checked for names "
+                         "outside the participant list")
 
 
 def _zip(ctx: Context) -> Result:

@@ -1217,7 +1217,7 @@ def participant_codes(src: Source) -> dict[str, str]:
     for key, name in ID_SOURCES:
         frame = src.csv(key, name)
         if frame is not None and "Participant" in frame:
-            for value in frame["Participant"].dropna().astype(str):
+            for value in frame["Participant"].dropna().astype(str).map(_numeric_form):
                 if value not in seen:
                     seen.append(value)
     width = max(2, len(str(len(seen))))
@@ -1247,7 +1247,10 @@ def pseudonymize_steps(steps: list[Step], codes: dict[str, str]) -> None:
         for sheet in step.sheets:
             frame = sheet.frame.copy()
             for column in frame.columns:
-                if frame[column].dtype == object or isinstance(frame[column].dtype, pd.StringDtype):
+                if ID_COLUMN.match(str(column)):    # numeric codes are read as numbers: compare as text
+                    frame[column] = frame[column].map(
+                        lambda v: codes.get(_numeric_form(str(v)), v) if pd.notna(v) else v).astype(object)
+                elif frame[column].dtype == object or isinstance(frame[column].dtype, pd.StringDtype):
                     frame[column] = frame[column].map(lambda v: _replace_ids(v, codes, embedded)).astype(object)
             sheet.frame = frame
         if step.result_table is not None:
@@ -1259,19 +1262,61 @@ def pseudonymize_steps(steps: list[Step], codes: dict[str, str]) -> None:
         step.unresolved = [_replace_ids(text, codes, embedded) for text in step.unresolved]
 
 
+ID_COLUMN = re.compile(r"(?i)^(participant|participant_?id|participantcode|subject|subject_?id|pid)$")
+NAME_COLUMN = re.compile(r"(?i)(^|_)(full_?)?name$|姓名|名字")
+TEXT_SUFFIXES = (".md", ".py", ".R", ".csv", ".json", ".txt", ".svg")
+
+
+def _docx_text(path: Path) -> str:
+    import docx
+
+    document = docx.Document(str(path))
+    parts = [paragraph.text for paragraph in document.paragraphs]
+    for table in document.tables:
+        parts += [cell.text for row in table.rows for cell in row.cells]
+    return "\n".join(parts)
+
+
+def _numeric_form(value: str) -> str:
+    text = value.strip()
+    return text[:-2] if re.fullmatch(r"-?\d+\.0", text) else text
+
+
 def leak_check(out: Path, codes: dict[str, str]) -> list[str]:
-    """Search every workbook cell and text file of the written package for an original code."""
+    """Search the written package for original participant codes and name-like columns.
+
+    Covered: every workbook cell; the text of every Word report (paragraphs and tables); every
+    Markdown, Python, R, CSV, JSON, text and SVG file (figures keep their text in SVG; the PDF and
+    PNG twins are drawn from the same workbook sheets). Codes of two or more characters that
+    contain a letter or CJK character are searched everywhere, also inside longer strings. Numeric
+    codes are searched only in participant-ID columns, where an original code must not survive;
+    elsewhere they would match ordinary numbers. Not covered: a name typed into free text that is
+    not a registered participant code.
+    """
     originals = [c for c in codes if len(c) >= 2 and re.search(r"[A-Za-z一-鿿]", c)]
-    exact = set(originals)                 # numeric codes are not names and would match ordinary numbers
+    exact = set(originals)
+    numeric = {_numeric_form(c) for c in codes if c not in exact}
     found = []
     for path in sorted(out.rglob("*.xlsx")):
         for name, frame in pd.read_excel(path, sheet_name=None, dtype=str).items():
+            where = f"{path.relative_to(out)}/{name}"
             cells = frame.stack().dropna().astype(object).map(str)
             hits = cells.isin(exact) | cells.map(lambda v: any(o in v for o in originals))
             if hits.any():
-                found.append(f"{path.relative_to(out)}/{name}: {int(hits.sum())} cell(s) with an original code")
-    for path in sorted(list(out.rglob("*.md")) + list(out.rglob("*.py"))):
-        text = path.read_text(encoding="utf-8", errors="replace")
+                found.append(f"{where}: {int(hits.sum())} cell(s) with an original code")
+            for column in frame.columns:
+                header = str(column)
+                if NAME_COLUMN.search(header):
+                    found.append(f"{where}: column '{header}' looks like a name column")
+                if ID_COLUMN.match(header) and numeric:
+                    values = frame[column].dropna().astype(str).map(_numeric_form)
+                    if values.isin(numeric).any():
+                        found.append(f"{where}: column '{header}' holds {int(values.isin(numeric).sum())} "
+                                     "original numeric code(s)")
+    texts = [(path, path.read_text(encoding="utf-8", errors="replace"))
+             for path in sorted(out.rglob("*")) if path.is_file() and path.suffix in TEXT_SUFFIXES]
+    texts += [(path, _docx_text(path)) for path in sorted(out.rglob("*.docx"))]
+    for path, text in texts:
         if any(o in text for o in originals):
             found.append(f"{path.relative_to(out)}: contains an original code")
     return found

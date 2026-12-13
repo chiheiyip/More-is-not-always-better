@@ -357,8 +357,16 @@ Participant codes. By default every participant code in the package (all sheets,
 text, figure data) is replaced by `P01`, `P02`, … in order of first appearance in the
 registered list, as Command 00 requires de-identified IDs. The map is written beside the
 package as `<package>_PARTICIPANT_CODE_MAP_LOCAL_ONLY.csv`, never inside it or the ZIP;
-keep it private. After writing, every workbook cell and text file is searched for an
-original code (C00-A8). `--keep-participant-ids` turns this off.
+keep it private. Participant-ID columns are matched as text, so numeric codes are
+replaced too. After writing, the package is searched for original codes (C00-A8):
+every workbook cell, the text of every Word report, and every Markdown, Python, R,
+CSV, JSON, text and SVG file (figures keep their text in SVG; the PDF and PNG twins
+are drawn from the same sheets). Codes with a letter or CJK character are searched
+everywhere; numeric codes only in participant-ID columns, where they would otherwise
+match ordinary numbers. Columns whose header looks like a name are flagged. A name
+typed into free text that is not a registered participant code cannot be detected:
+check free-text fields (QC notes) before submission. `--keep-participant-ids` turns
+pseudonymisation off.
 
 Primary exclusion reason. The original QC applies its criteria jointly and logs all
 failing ones; it defines no precedence. Step03 keeps every logged reason
