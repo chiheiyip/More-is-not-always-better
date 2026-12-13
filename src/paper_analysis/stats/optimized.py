@@ -21,6 +21,7 @@ import statsmodels.formula.api as smf
 import statsmodels.api as sm
 
 from paper_analysis.utils.io import read_table, write_table
+from paper_analysis.stats.patsy_frame import patsy_ready
 
 
 KEYS = ["participant_id", "scene_id"]
@@ -283,6 +284,7 @@ def _fit_gee(data: pd.DataFrame, outcome: str, formula: str, binary: bool) -> tu
         return [], {"status": "insufficient_data", "n_obs": int(len(work)), "n_subjects": int(work["participant_id"].nunique())}
     if binary and work[outcome].nunique() < 2:
         return [], {"status": "no_binary_variation", "n_obs": int(len(work)), "n_subjects": int(work["participant_id"].nunique())}
+    work = patsy_ready(work)
     try:
         if binary:
             fit = smf.glm(formula, data=work, family=sm.families.Binomial()).fit(

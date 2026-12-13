@@ -8,6 +8,7 @@ import pandas as pd
 import statsmodels.formula.api as smf
 
 from paper_analysis.utils.io import read_table, write_table
+from paper_analysis.stats.patsy_frame import patsy_ready
 
 
 DEFAULT_PREDICTORS = ["C(WWR)", "C(Complexity)", "C(ExperienceGroup)", "C(Gender)", "Age", "block", "position", "C(RecruitmentBatch)"]
@@ -90,6 +91,7 @@ def fit_model(df: pd.DataFrame, outcome: str, predictors: list[str], kind: str) 
     if not usable_predictors:
         usable_predictors = ["1"]
     formula = f"{outcome} ~ " + " + ".join(usable_predictors)
+    data = patsy_ready(data)
     try:
         if kind == "binary":
             fit = smf.logit(formula, data=data).fit(disp=False)
@@ -223,6 +225,7 @@ def _fit_formula_rows(df: pd.DataFrame, outcome: str, formula: str, model_label:
     data = data.dropna(subset=[outcome])
     if len(data) < 4:
         return [{"model": model_label, "outcome": outcome, "status": "insufficient_data", "n": int(len(data)), "formula": formula}]
+    data = patsy_ready(data)
     try:
         if "participant_id" in data.columns and data["participant_id"].nunique(dropna=True) > 1:
             fit = smf.mixedlm(formula, data=data, groups=data["participant_id"]).fit(reml=False, method="lbfgs", disp=False)

@@ -16,6 +16,7 @@ from paper_analysis.stats.canonical import (
     _normalize_eeg_columns,
     _normalize_questionnaire,
 )
+from paper_analysis.stats.patsy_frame import patsy_ready
 
 
 KEYS = ["participant_id", "scene_id"]
@@ -402,6 +403,7 @@ def datebatch_adjusted_core_models(master: pd.DataFrame) -> pd.DataFrame:
             rows.append({"outcome": outcome, "status": "insufficient_data", "n": int(len(data)), "model_role": "datebatch_adjusted"})
             continue
         formula = f"{outcome} ~ " + " + ".join(terms)
+        data = patsy_ready(data)
         try:
             fit = smf.ols(formula, data=data).fit(cov_type="cluster", cov_kwds={"groups": data["participant_id"]})
             model_type = "ols_cluster_by_participant"

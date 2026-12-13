@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 import statsmodels.formula.api as smf
 from scipy import stats
+from paper_analysis.stats.patsy_frame import patsy_ready
 
 
 S_ITEMS = ["S1", "S2", "S3", "S4", "S5"]
@@ -26,6 +27,7 @@ def item_level_lmm(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.Dat
         if status != "ready":
             diagnostics.append({"outcome": outcome, "status": status, "n": int(len(data))})
             continue
+        data = patsy_ready(data)
         try:
             fit = smf.mixedlm(formula, data=data, groups=data["participant_id"]).fit(reml=False, method="lbfgs", disp=False)
             model_type = "mixedlm_random_intercept"
