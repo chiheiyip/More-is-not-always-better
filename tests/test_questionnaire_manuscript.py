@@ -225,7 +225,7 @@ def test_r_inference_produces_reconcilable_keys(tmp_path, contract_r):
     from paper_analysis.revision.holm_diagnostic import adjust
 
     p = contrasts["p.value"].rename("kenward_roger_t")
-    registered = adjust(contrasts, p, "registered_wwr_within_outcome")
+    registered = adjust(contrasts, p, "wwr_same_contrast_across_outcomes")  # the default family
     has_family = contrasts["family"].isin(["WWR_pairwise", "Complexity", "ExperienceGroup", "Round"])
     assert registered[has_family].to_numpy() == pytest.approx(contrasts.loc[has_family, "p.value.holm"].to_numpy())
     wwr = contrasts["family"].eq("WWR_pairwise")
@@ -233,6 +233,10 @@ def test_r_inference_produces_reconcilable_keys(tmp_path, contract_r):
         contrasts.loc[wwr, "p.value.holm.wwr_all15"].to_numpy())
     assert adjust(contrasts, p, "wwr_same_contrast_across_outcomes")[wwr].to_numpy() == pytest.approx(
         contrasts.loc[wwr, "p.value.holm.wwr_across5"].to_numpy())
+    assert adjust(contrasts, p, "wwr_within_outcome")[wwr].to_numpy() == pytest.approx(
+        contrasts.loc[wwr, "p.value.holm.wwr_within3"].to_numpy())
+    assert contrasts.loc[wwr, "p.value.holm"].to_numpy() == pytest.approx(
+        contrasts.loc[wwr, "p.value.holm.wwr_across5"].to_numpy())   # default family
     assert summary["holm_family_diagnostic"]["status"] == "complete"
     diagnostic = pd.read_csv(tmp_path / "out" / "Q09b_holm_family_diagnostic.csv", encoding="utf-8-sig")
     assert diagnostic["Registered"].sum() == 1 and (diagnostic["Total"] == 1).all()

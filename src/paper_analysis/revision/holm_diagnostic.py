@@ -3,10 +3,10 @@
 For the questionnaire, the manuscript only says that Holm correction was
 applied "within prespecified families of questionnaire tests" (Section 2.7.3);
 it does not name the WWR family. "Separately within outcome" belongs to the
-eye-tracking section (2.7.2) and is not a statement about S1-S5. The repository
-default (WWR within outcome, Q05e ``p.value.holm``) is therefore a default, not
-a quotation; every other questionnaire family uses the same contrast or term
-across S1-S5. When some printed adjusted p values do not match,
+eye-tracking section (2.7.2) and is not a statement about S1-S5. Every other
+questionnaire family uses the same contrast or term across S1-S5. The default WWR family is therefore the same contrast across S1-S5
+(``DEFAULT_WWR_FAMILY``), consistent with those families; the configured family is
+marked ``Registered``. When some printed adjusted p values do not match,
 the cause can be the family, the p-value source (Kenward-Roger t, asymptotic z,
 CR2) or the adjustment method. This diagnostic recombines the unadjusted p
 values R already wrote under every candidate scheme and reconciles each variant
@@ -62,9 +62,15 @@ def _tukey_within_outcome(frame: pd.DataFrame) -> pd.Series:
                       else np.nan for value, dof in zip(t, df)], index=frame.index)
 
 
+DEFAULT_WWR_FAMILY = "same_contrast_across_outcomes"
+# configuration value -> diagnostic scheme
+CONFIG_SCHEMES = {"within_outcome": "wwr_within_outcome",
+                  "same_contrast_across_outcomes": "wwr_same_contrast_across_outcomes",
+                  "all15": "wwr_all15"}
+
 SCHEMES: dict[str, str] = {
-    "registered_wwr_within_outcome": "WWR: three contrasts within each outcome; other contrasts: same "
-                                     "contrast across S1-S5 (repository default, Q05e p.value.holm)",
+    "wwr_within_outcome": "WWR: three contrasts within each outcome; other contrasts: same "
+                          "contrast across S1-S5 as registered",
     "wwr_all15": "WWR: all 15 outcome x contrast tests pooled; others as registered",
     "wwr_same_contrast_across_outcomes": "WWR: same contrast across S1-S5 (5 tests); others as registered",
     "all_contrasts_within_outcome": "every contrast of one outcome pooled (WWR 3 + Complexity + Group + Round)",
@@ -81,7 +87,7 @@ def adjust(frame: pd.DataFrame, p: pd.Series, scheme: str) -> pd.Series:
         return p.copy()
     if scheme == "all_contrasts_within_outcome":
         return _grouped(frame, p, lambda row: row["outcome"])
-    if scheme == "registered_wwr_within_outcome":
+    if scheme == "wwr_within_outcome":
         wwr_adj = _grouped(wwr, p.loc[is_wwr], lambda row: row["outcome"])
     elif scheme == "wwr_all15":
         wwr_adj = holm(p.loc[is_wwr])
@@ -106,8 +112,9 @@ def p_sources(contrasts: pd.DataFrame, cr2: pd.DataFrame | None) -> dict[str, pd
     return sources
 
 
-def diagnose(contrasts: pd.DataFrame, cr2: pd.DataFrame | None,
-             targets: list[Target]) -> tuple[pd.DataFrame, pd.DataFrame]:
+def diagnose(contrasts: pd.DataFrame, cr2: pd.DataFrame | None, targets: list[Target],
+             family: str = DEFAULT_WWR_FAMILY) -> tuple[pd.DataFrame, pd.DataFrame]:
+    registered_scheme = CONFIG_SCHEMES[family]
     keys = "LMM|" + contrasts["outcome"].astype(str) + "|" + contrasts["contrast"].astype(str) + "|p_holm"
     wanted = {target.key: target for target in targets if target.key.endswith("|p_holm")
               and target.key.startswith("LMM|")}
@@ -131,7 +138,7 @@ def diagnose(contrasts: pd.DataFrame, cr2: pd.DataFrame | None,
             mismatched = [row["Key"] for row in rows[-len(wanted):] if row["Status"] != "match"] if wanted else []
             summary.append({
                 "Variant": f"{source}|{scheme}", "PSource": source, "Scheme": scheme,
-                "Registered": source == "kenward_roger_t" and scheme == "registered_wwr_within_outcome",
+                "Registered": source == "kenward_roger_t" and scheme == registered_scheme,
                 "Matched": statuses.count("match"), "Total": len(statuses),
                 "MismatchedKeys": "; ".join(mismatched), "Description": description,
             })
@@ -145,14 +152,14 @@ def diagnose(contrasts: pd.DataFrame, cr2: pd.DataFrame | None,
     return summary_frame, by_key
 
 
-def run_diagnostic(outdir: Path, targets: list[Target]) -> dict[str, object]:
+def run_diagnostic(outdir: Path, targets: list[Target], family: str = DEFAULT_WWR_FAMILY) -> dict[str, object]:
     contrasts_path = outdir / "Q05e_contrasts_holm.csv"
     if not contrasts_path.is_file():
         return {"status": "not_run_no_r_contrasts"}
     contrasts = pd.read_csv(contrasts_path, encoding="utf-8-sig")
     cr2_path = outdir / "Q06e_cr2_marginal_contrasts.csv"
     cr2 = pd.read_csv(cr2_path, encoding="utf-8-sig") if cr2_path.is_file() else None
-    summary, by_key = diagnose(contrasts, cr2, targets)
+    summary, by_key = diagnose(contrasts, cr2, targets, family)
     summary.to_csv(outdir / "Q09b_holm_family_diagnostic.csv", index=False, encoding="utf-8-sig")
     by_key.to_csv(outdir / "Q09c_holm_family_by_key.csv", index=False, encoding="utf-8-sig")
     if not len(summary) or not summary["Total"].max():

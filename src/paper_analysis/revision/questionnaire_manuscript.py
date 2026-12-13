@@ -48,7 +48,7 @@ from paper_analysis.teacher.state import (
 from paper_analysis.utils.io import is_truthy, read_table
 
 from .experience import add_experience_level
-from .holm_diagnostic import run_diagnostic as holm_family_diagnostic
+from .holm_diagnostic import DEFAULT_WWR_FAMILY, run_diagnostic as holm_family_diagnostic
 from .response_validity import screen_responses
 from .sample_reconstruction import IPQ_ITEMS, ROUND_ITEMS, SCENE_ITEMS, reconstruct_exclusions
 from .targets import reconcile, targets_from_config
@@ -82,7 +82,7 @@ def _settings(config: dict[str, Any]) -> dict[str, Any]:
 
 
 def wwr_family(settings: dict[str, Any]) -> str:
-    family = settings.get("holm_family", {}).get("wwr", "within_outcome")
+    family = settings.get("holm_family", {}).get("wwr", DEFAULT_WWR_FAMILY)
     if family not in ("within_outcome", "same_contrast_across_outcomes", "all15"):
         raise StageBlockedError(f"Unknown questionnaire WWR Holm family: {family}")
     return family
@@ -380,7 +380,7 @@ def _report(outdir: Path, summary: dict[str, Any], reconciliation: pd.DataFrame 
     holm = summary.get("holm_family_diagnostic", {})
     if holm.get("status") == "complete":
         lines += ["", "## Q09b Holm 校正族诊断", "",
-                  f"- 默认校正族（WWR 在每个结局内 3 个比较）：{holm['registered_matched']}/{holm['total']} 吻合",
+                  f"- 配置的校正族（{summary['wwr_holm_family']}）：{holm['registered_matched']}/{holm['total']} 吻合",
                   f"- 吻合最多的方案：{holm['best_variant']}（{holm['best_matched']}/{holm['total']}）",
                   "- 全部吻合的方案：" + ("、".join(holm["fully_matching_variants"]) or "无"),
                   f"- Q09 使用配置指定的 WWR 校正范围 {summary['wwr_holm_family']}。诊断结果不会更改配置。",
@@ -486,7 +486,7 @@ def run(config: dict[str, Any], outdir: str | Path, repo_root: str | Path, *,
             reconciliation.loc[r_only, "Status"] = "not_run_r_skipped"
         summary["reconciliation"] = reconciliation["Status"].value_counts().to_dict()
         _write(reconciliation, outdir / "Q09_manuscript_reconciliation.csv")
-        summary["holm_family_diagnostic"] = (holm_family_diagnostic(outdir, targets) if r_required
+        summary["holm_family_diagnostic"] = (holm_family_diagnostic(outdir, targets, wwr_family(settings)) if r_required
                                              else {"status": "not_run_r_skipped"})
         pd.DataFrame(sorted(computed.items()), columns=["key", "value"]).to_csv(
             outdir / "Q_key_results_all.csv", index=False, encoding="utf-8-sig")

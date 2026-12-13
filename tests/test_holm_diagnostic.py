@@ -56,17 +56,17 @@ def test_diagnostic_identifies_the_family_without_changing_the_registered_one(tm
     p = frame["p.value"].rename("kenward_roger_t")
     printed = adjust(frame, p, "wwr_all15")
     targets = _targets_from(frame, printed)
-    summary, by_key = diagnose(frame, None, targets)
+    summary, by_key = diagnose(frame, None, targets, family="within_outcome")
     best = summary.iloc[0]
     assert best["Variant"] == "kenward_roger_t|wwr_all15"
     assert best["Matched"] == best["Total"] == 15
     registered = summary.loc[summary["Registered"]].iloc[0]
-    assert registered["Scheme"] == "registered_wwr_within_outcome"
+    assert registered["Scheme"] == "wwr_within_outcome"
     assert registered["Matched"] < 15 and registered["MismatchedKeys"]
     assert set(by_key["Variant"]) == set(summary["Variant"])
     assert "asymptotic_z|wwr_tukey_within_outcome" not in set(summary["Variant"])
 
-    registered_values = adjust(frame, p, "registered_wwr_within_outcome")
+    registered_values = adjust(frame, p, "wwr_within_outcome")
     within = registered_values[frame["family"].eq("WWR_pairwise")].to_numpy().reshape(5, 3)
     raw = frame.loc[frame["family"].eq("WWR_pairwise"), "p.value"].to_numpy().reshape(5, 3)
     for got, values in zip(within, raw):
@@ -77,7 +77,7 @@ def test_diagnostic_identifies_the_family_without_changing_the_registered_one(tm
     frame.to_csv(tmp_path / "Q05e_contrasts_holm.csv", index=False)
     cr2 = frame[["outcome", "contrast", "p.value"]].assign(**{"p.value": frame["p.value"] * 2})
     cr2.to_csv(tmp_path / "Q06e_cr2_marginal_contrasts.csv", index=False)
-    result = run_diagnostic(tmp_path, targets)
+    result = run_diagnostic(tmp_path, targets, "within_outcome")
     assert result["best_variant"] == "kenward_roger_t|wwr_all15"
     assert result["fully_matching_variants"] == ["kenward_roger_t|wwr_all15"]
     written = pd.read_csv(tmp_path / "Q09b_holm_family_diagnostic.csv")
@@ -92,3 +92,14 @@ def test_tukey_is_one_minus_studentized_range_cdf():
     # emmeans adjust="tukey" for 3 levels: ptukey(sqrt(2)*|t|, 3, df, lower.tail=FALSE)
     assert tukey.iloc[0] == pytest.approx(0.1130694, abs=1e-5)  # R ptukey value
     assert tukey.iloc[0] > 0.04 and tukey.iloc[1] > 0.01
+
+
+def test_default_family_is_the_same_contrast_across_outcomes():
+    frame = _contrasts()
+    p = frame["p.value"].rename("kenward_roger_t")
+    targets = _targets_from(frame, adjust(frame, p, "wwr_same_contrast_across_outcomes"))
+    summary, _ = diagnose(frame, None, targets)
+    registered = summary.loc[summary["Registered"]]
+    assert len(registered) == 1
+    assert registered.iloc[0]["Scheme"] == "wwr_same_contrast_across_outcomes"
+    assert registered.iloc[0]["Matched"] == registered.iloc[0]["Total"] == 15

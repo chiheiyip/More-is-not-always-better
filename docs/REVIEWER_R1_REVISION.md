@@ -95,20 +95,22 @@ changed to obtain a match.
 | `Q10_registry_eeg_valid_check.csv` | Whether the registry EEG-valid flag still reflects the pre-No-HF cohort |
 
 The default `questionnaire_manuscript.holm_family.wwr` value is
-`within_outcome` (three WWR comparisons per item). The configuration also
-accepts `same_contrast_across_outcomes` (five outcomes for each pair) and
-`all15`. The same setting applies to LMM, CR2 and ordinal WWR contrasts.
-Q05e also reports the across-five and all-15 adjustments. Other contrast
-families retain their original settings. Q09b and Q09c compare alternatives
-against the printed targets without changing the analysis. The diagnostic's
-`Registered` flag identifies the repository default. The manuscript's
-questionnaire Methods (2.7.3) say only "within prespecified families of
-questionnaire tests"; "separately within outcome" is the eye-tracking rule
-(2.7.2). Every other questionnaire family (complexity, group, temporal terms)
-is the same contrast across S1-S5, so `same_contrast_across_outcomes` keeps
-WWR consistent with them. Set the family from the original analysis design,
-not from which variant matches more printed values, and state it explicitly
-in the Methods. Changing the
+`same_contrast_across_outcomes`: each WWR pair is Holm-adjusted across the
+five outcomes S1-S5. The configuration also accepts `within_outcome` (three
+WWR comparisons per item) and `all15`. The same setting applies to LMM, CR2
+and ordinal WWR contrasts. Q05e also reports the within-three, across-five
+and all-15 adjustments (`p.value.holm.wwr_within3`, `_across5`, `_all15`).
+Other contrast families are unchanged.
+
+Why this default: the manuscript's questionnaire Methods (2.7.3) say only
+"within prespecified families of questionnaire tests". "Separately within
+outcome" is the eye-tracking rule (2.7.2), not a statement about S1-S5. Every
+other questionnaire family (complexity, group, temporal terms) is the same
+contrast or term across S1-S5, so the WWR family follows the same design.
+The default was set from that design, not from which variant matches more
+printed values. Q09b and Q09c still compare every alternative against the
+printed targets without changing the analysis; `Registered` marks the
+configured family. State the family explicitly in the Methods. Changing the
 degrees-of-freedom method requires a separate model run.
 
 ### Running locally

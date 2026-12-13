@@ -26,7 +26,8 @@ iterations <- as.integer(args[[3]])
 seed <- as.integer(args[[4]])
 reml <- identical(trimws(args[[5]]), "1")
 df_method <- trimws(args[[6]])
-wwr_family <- if (length(args) >= 7) trimws(args[[7]]) else "within_outcome"
+# Default: the same WWR contrast across S1-S5, as for every other questionnaire contrast family.
+wwr_family <- if (length(args) >= 7) trimws(args[[7]]) else "same_contrast_across_outcomes"
 if (!wwr_family %in% c("within_outcome", "same_contrast_across_outcomes", "all15")) {
   stop("Unsupported WWR Holm family")
 }
@@ -276,6 +277,8 @@ contrasts_all$p.value.holm.wwr_all15 <- NA_real_
 contrasts_all$p.value.holm.wwr_all15[is_wwr] <- adjust_wwr(wwr_rows, "all15")
 contrasts_all$p.value.holm.wwr_across5 <- NA_real_
 contrasts_all$p.value.holm.wwr_across5[is_wwr] <- adjust_wwr(wwr_rows, "same_contrast_across_outcomes")
+contrasts_all$p.value.holm.wwr_within3 <- NA_real_
+contrasts_all$p.value.holm.wwr_within3[is_wwr] <- adjust_wwr(wwr_rows, "within_outcome")
 for (family in c("Complexity", "ExperienceGroup", "Round")) {
   rows <- contrasts_all$family == family
   contrasts_all$p.value.holm[rows] <- stats::p.adjust(contrasts_all$p.value[rows], "holm")

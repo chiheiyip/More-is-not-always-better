@@ -85,7 +85,7 @@ def test_failure_message_names_the_term():
 
 
 def test_wwr_family_is_explicit_and_not_selected_by_results():
-    assert wwr_family({}) == "within_outcome"
+    assert wwr_family({}) == "same_contrast_across_outcomes"
     for name in ("within_outcome", "same_contrast_across_outcomes", "all15"):
         assert wwr_family({"holm_family": {"wwr": name}}) == name
     with pytest.raises(StageBlockedError):
