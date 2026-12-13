@@ -1440,8 +1440,11 @@ ADDITIONAL_WORK = (
          Basis="Retained trials have 60-100% valid tracking, so absolute seconds scale partly with tracking "
                "quality rather than attention.",
          Basis_zh="保留试次的有效追踪率在 60%–100% 之间，绝对秒数部分随追踪质量而非注意变化。",
-         Risk="A ratio, not a duration: report it as supplementary to the absolute seconds.",
-         Risk_zh="这是比率而非时长，应作为绝对秒数的补充报告。"),
+         Risk="A ratio, not a duration: report it as supplementary to the absolute seconds. Where the duration "
+              "is NA, the shares (already relative to valid scene fixation) and the valid-tracking ratio in "
+              "Step01 carry this point; the 5% interval limit was set before the real-data run and is not relaxed.",
+         Risk_zh="这是比率而非时长，应作为绝对秒数的补充报告。时长为 NA 时，由份额（本身已相对于有效场景注视）和 Step01 "
+                 "的有效追踪率承担这一说明；5% 的间隔阈值在跑真实数据前设定，不因结果放宽。"),
     dict(ID="A02", Item="Table-share WWR contrasts with 95% CI", Reviewer="R1-1",
          Where=("Beyond_Stage1", "TableShare_WWR_contrasts", "TableShare_WWR_contrasts_CR2"),
          Scope="Usage note section 06 defers inferential tests of TFD; these are share contrasts",
@@ -1553,10 +1556,19 @@ def _register_status(entry: dict, out: Path, steps: dict[str, "Step"]) -> str:
         return "Not available: step not built"
     if where[0] == "Step01_Absolute_TFD":
         sheet = next((s for s in step.sheets if s.name == where[1]), None)
-        ok = sheet is not None and not _is_blocked(sheet.frame) and where[2] in sheet.frame.columns
-        return "Included" if ok else "Not available: column absent from the source run"
+        if sheet is None or _is_blocked(sheet.frame) or where[2] not in sheet.frame.columns:
+            return "Not available: column absent from the source run"
+        values = pd.to_numeric(sheet.frame[where[2]], errors="coerce")
+        if values.notna().any():
+            return "Included" if values.notna().all() else f"Partial: {int(values.isna().sum())} trial(s) NA"
+        reason = "the valid tracking duration it divides by is NA"
+        if "ValidTrackingDuration_status" in sheet.frame:
+            stated = sheet.frame["ValidTrackingDuration_status"].dropna().astype(str).unique()
+            reason += f" ({'; '.join(sorted(stated))})" if len(stated) else ""
+        return f"Not available: every value is NA; {reason}"
     sheets = {s.name: s for s in step.sheets}
-    blocked = [name for name in where[1:] if name not in sheets or _is_blocked(sheets[name].frame)]
+    blocked = [name for name in where[1:] if name not in sheets or _is_blocked(sheets[name].frame)
+               or not len(sheets[name].frame)]
     if not blocked:
         return "Included"
     if len(blocked) < len(where) - 1:

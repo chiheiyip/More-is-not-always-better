@@ -5,6 +5,7 @@ import shutil
 from pathlib import Path
 
 import openpyxl
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -247,6 +248,18 @@ def test_leak_check_finds_numeric_codes_name_columns_and_word_reports(tmp_path):
     assert any("column 'Name' looks like a name column" in f for f in found)
     assert any(f.startswith("report.docx") for f in found) and any(f.startswith("figure.svg") for f in found)
     assert not any("column 'Value'" in f for f in found)       # ordinary numbers are not codes
+
+
+def test_register_reports_values_not_just_columns(tmp_path):
+    trial = pd.DataFrame({"Participant": ["P01", "P02"], "Table_per_ValidTracking": [np.nan, np.nan],
+                          "ValidTrackingDuration_status": ["not available: irregular sampling (CV 0.052 > 0.05)"] * 2})
+    step = teacher_package.Step("Step01_Absolute_TFD", "x.xlsx", "", "", "", "", "", "", "", "", "",
+                                sheets=[teacher_package.Sheet("Trial_Data", trial, "R01f")])
+    entry = next(e for e in teacher_package.ADDITIONAL_WORK if e["ID"] == "A01")
+    status = teacher_package._register_status(entry, tmp_path, {"Step01_Absolute_TFD": step})
+    assert status.startswith("Not available: every value is NA") and "CV 0.052" in status
+    step.sheets[0].frame = trial.assign(Table_per_ValidTracking=[0.3, np.nan])
+    assert teacher_package._register_status(entry, tmp_path, {"Step01_Absolute_TFD": step}).startswith("Partial")
 
 
 def test_primary_reason_follows_the_proposed_hierarchy():
