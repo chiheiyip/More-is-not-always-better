@@ -252,12 +252,12 @@ def test_leak_check_finds_numeric_codes_name_columns_and_word_reports(tmp_path):
 
 def test_register_reports_values_not_just_columns(tmp_path):
     trial = pd.DataFrame({"Participant": ["P01", "P02"], "Table_per_ValidTracking": [np.nan, np.nan],
-                          "ValidTrackingDuration_status": ["not available: irregular sampling (CV 0.052 > 0.05)"] * 2})
+                          "ValidTrackingDuration_status": ["not available: the eye QC predates timestamp-based durations"] * 2})
     step = teacher_package.Step("Step01_Absolute_TFD", "x.xlsx", "", "", "", "", "", "", "", "", "",
                                 sheets=[teacher_package.Sheet("Trial_Data", trial, "R01f")])
     entry = next(e for e in teacher_package.ADDITIONAL_WORK if e["ID"] == "A01")
     status = teacher_package._register_status(entry, tmp_path, {"Step01_Absolute_TFD": step})
-    assert status.startswith("Not available: every value is NA") and "CV 0.052" in status
+    assert status.startswith("Not available: every value is NA") and "predates" in status
     step.sheets[0].frame = trial.assign(Table_per_ValidTracking=[0.3, np.nan])
     assert teacher_package._register_status(entry, tmp_path, {"Step01_Absolute_TFD": step}).startswith("Partial")
 
@@ -271,3 +271,80 @@ def test_primary_reason_follows_the_proposed_hierarchy():
     assert teacher_package._primary_reason("fixation_coordinate_conflict; attention_share_conservation_failed") == \
         "fixation_coordinate_conflict"
     assert teacher_package._primary_reason("ValidTrackingRatio_below_60_percent;other").startswith("Unknown")
+
+
+def _correction_record(folder: Path) -> Path:
+    """A verified correction: two C1W75 files that were byte-copies of the same participant's C0W75 file."""
+    folder.mkdir()
+    plan = pd.DataFrame({"code": ["A", "A", "B", "B", "C"],
+                         "trial": [1, 2, 1, 2, 1],
+                         "scene": ["1-C0W75", "1-C1W75", "1-C0W75", "1-C1W75", "1-C0W15"],
+                         "old": ["h1", "h1", "h2", "h2", "h3"], "new": ["h1", "n1", "h2", "n2", "h3"],
+                         "replace": [False, True, False, True, False]})
+    plan.to_csv(folder / "CSV_SHA256_plan.csv", index=False, encoding="utf-8-sig")
+    (folder / "verification.json").write_text('{"csv_count": 5, "unchanged_csv": 3, "duplicate_groups": 0}',
+                                              encoding="utf-8")
+    return folder
+
+
+def test_mismatch_reasons_follow_the_correction_record(tmp_path):
+    from paper_analysis.revision import package_records as records
+
+    summary = records.data_corrections(_correction_record(tmp_path / "fix"))
+    assert summary["files_replaced"] == 2 and summary["cells"] == [("C1", "WWR75")]
+    assert summary["old_identical_to"] == {"1-C1W75 = 1-C0W75": 2}
+    frame = pd.DataFrame({"Key": ["Eye|C1|WWR75|TableShare|pct", "Eye|Sample|participants",
+                                  "Eye|C0|WWR15|TableShare|pct", "Eye|C0|WWR75|TableShare|pct"],
+                          "Status": ["mismatch", "mismatch", "mismatch", "match"]})
+    reasons = records.mismatch_reasons(frame, summary)
+    assert reasons[0].startswith("expected: the replaced files are in this condition")
+    assert "60% retention" in reasons[1] and reasons[2].startswith("not explained") and reasons[3] == ""
+    assert records.mismatch_reasons(frame, None)[0].startswith("not explained: no data-correction record")
+
+
+def test_package_config_discloses_corrections_and_settles_confirmed_items(run_root, tmp_path):
+    from paper_analysis.revision import package_records as records
+
+    run, scenes = run_root
+    form = tmp_path / "form.txt"
+    form.write_text("Q2.3. S3. 看这个空间的时候，我能把注意力 主要放在球桌区域。（1-7）", encoding="utf-8")
+    external = {"ID": "X01", "Item": "Off-map gap bounds", "Reviewer": "R1-6", "Location": "external folder",
+                "Boundary": "beyond Stage 1: provisional", "Advances": "a", "Advances_zh": "a", "Basis": "b",
+                "Basis_zh": "b", "Risk": "r", "Risk_zh": "r"}
+    config = {"data_corrections": str(_correction_record(tmp_path / "fix")),
+              "author_confirmations": {"C05-1d": {"source": str(form), "quote": "我能把注意力主要放在球桌区域",
+                                                  "evidence": "S3 is positively worded; no reverse coding."}},
+              "external_work": [external]}
+    path = tmp_path / "package.json"
+    path.write_text(__import__("json").dumps(config, ensure_ascii=False), encoding="utf-8")
+    out = tmp_path / "pkg"
+    teacher_package.export(run, out, scenes=scenes, package_config=records.load_package_config(path))
+    checklist = (out / "ACCEPTANCE_CHECKLIST.md").read_text(encoding="utf-8")
+    assert "2 of 5 raw eye CSV files were replaced" in checklist and "byte-identical" in checklist
+    assert checklist.index("Data corrections") < checklist.index("Part 1")
+    assert "X01" in checklist
+    corrections = pd.read_excel(out / "Input_Inventory.xlsx", sheet_name="Data_Corrections")
+    assert corrections.loc[corrections["Item"].eq("files replaced"), "Value"].astype(int).item() == 2
+    assert not corrections["Item"].astype(str).str.contains(r"\bA\b|\bB\b").any()   # no per-file codes
+    audit = pd.read_excel(out / "Step01_Absolute_TFD" / "01_Absolute_TFD.xlsx", sheet_name="Reproduction_Audit")
+    assert "MismatchReason" in audit
+    compliance = pd.read_excel(out / "Command_Compliance.xlsx", sheet_name="Requirements").set_index("ID")
+    assert compliance.loc["C05-1d", "Status"] == "Completed"
+    assert "author confirmation" in compliance.loc["C05-1d", "Evidence or reason"]
+    assert "would add no verification" not in compliance.loc["C00-C1", "Evidence or reason"]
+    register = pd.read_excel(out / "Additional_Work.xlsx", sheet_name="External_Work")
+    assert register["ID"].tolist() == ["X01"] and register["In this package"].eq("no: listed only").all()
+
+
+def test_confirmation_needs_the_quoted_text(tmp_path):
+    from paper_analysis.revision import package_records as records
+
+    form = tmp_path / "form.txt"
+    form.write_text("unrelated", encoding="utf-8")
+    entry = {"C05-1d": {"source": str(form), "quote": "球桌区域", "evidence": "x"}}
+    assert records.confirmation(entry, "C05-1d")[0] == "Needs author input"
+    assert records.confirmation({}, "C05-1d") is None
+    bad = tmp_path / "bad.json"
+    bad.write_text('{"external_work": [{"ID": "X"}]}', encoding="utf-8")
+    with pytest.raises(StageBlockedError):
+        records.load_package_config(bad)

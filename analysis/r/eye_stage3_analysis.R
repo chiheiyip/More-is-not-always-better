@@ -33,6 +33,16 @@ primary_formula <- function(outcome, extra = "") {
   ))
 }
 
+# Equipment exists only in C1, so Complexity is constant within the equipment AOI:
+# the primary formula without its Complexity terms (WWR, experience and their interaction stay).
+within_c1_formula <- function(outcome) {
+  stats::as.formula(paste0(
+    outcome,
+    " ~ WWR * ExperienceGroup + Gender + Block + ",
+    "PositionWithinBlockCentered + OrderGroup + (1|Participant)"
+  ))
+}
+
 fit_lmm_table <- function(data, outcomes, label, extra = "") {
   fixed <- list()
   robust <- list()
@@ -63,9 +73,9 @@ fit_lmm_table <- function(data, outcomes, label, extra = "") {
   )
 }
 
-fit_aoi_outcome <- function(data, outcome, label) {
-  subset <- data[is.finite(data[[outcome]]), , drop = FALSE]
-  formula <- primary_formula(outcome)
+fit_aoi_outcome <- function(data, outcome, label,
+                            formula = primary_formula(outcome)) {
+  subset <- droplevels(data[is.finite(data[[outcome]]), , drop = FALSE])
   if (outcome == "Visited") {
     model <- tryCatch(
       glmmTMB::glmmTMB(formula, data = subset, family = stats::binomial()),
@@ -444,7 +454,9 @@ if (("H" %in% triggers || "I" %in% triggers) &&
       if (is.logical(equipment[[outcome]])) {
         equipment[[outcome]] <- as.integer(equipment[[outcome]])
       }
-      fit <- fit_aoi_outcome(equipment, outcome, "equipment_C1")
+      fit <- fit_aoi_outcome(
+        equipment, outcome, "equipment_C1", within_c1_formula(outcome)
+      )
       equipment_rows[[length(equipment_rows) + 1]] <- fit$fixed
       all_diagnostics[[length(all_diagnostics) + 1]] <- fit$diagnostic
     }

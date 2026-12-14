@@ -10,7 +10,7 @@ fixed status with the reason and the risk.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
@@ -28,6 +28,7 @@ class Context:
     rules_copied: bool
     privacy_warnings: list[str]
     reconciliation: pd.DataFrame | None
+    confirmations: dict[str, Any] = field(default_factory=dict)   # package config: author_confirmations
 
 
 Result = tuple[str, str]
@@ -224,8 +225,25 @@ def _anchors(ctx: Context) -> Result:
         return "Partial", (f"{len(eye)} of 4 eye sample anchors configured (registered and primary participants "
                            "and trials); add the missing keys to the local manuscript config")
     bad = eye.loc[eye["Status"].ne("match")]
-    return ("Partial", "mismatch: " + ", ".join(bad["Key"])) if len(bad) else \
+    return ("Partial", "mismatch: " + _with_reasons(bad)) if len(bad) else \
         ("Completed", "registered and primary eye sample sizes match the manuscript (R09)")
+
+
+def _with_reasons(rows: pd.DataFrame) -> str:
+    """Mismatched keys with the reason the data-correction record gives (Reproduction_Audit.MismatchReason)."""
+    from .package_records import mismatch_reasons
+
+    reasons = rows["MismatchReason"] if "MismatchReason" in rows else mismatch_reasons(rows, None)
+    return "; ".join(f"{key} ({reason})" for key, reason in zip(rows["Key"], reasons))
+
+
+def confirmed(requirement: str, fallback: Result) -> Callable[[Context], Result]:
+    """Completed only by an author confirmation whose source exists and contains the quoted text."""
+    def check(ctx: Context) -> Result:
+        from .package_records import confirmation
+
+        return confirmation(ctx.confirmations, requirement) or fallback
+    return check
 
 
 def _fig7(ctx: Context) -> Result:
@@ -236,7 +254,10 @@ def _fig7(ctx: Context) -> Result:
     matched = int(fig7["Status"].eq("match").sum())
     if len(fig7) < 12:
         return "Partial", f"{len(fig7)} of 12 Fig. 7 values configured in the local manuscript config"
-    return ("Completed" if matched == 12 else "Partial"), f"{matched} of 12 Fig. 7 values match (Reproduction_Audit)"
+    if matched == 12:
+        return "Completed", "12 of 12 Fig. 7 values match (Reproduction_Audit)"
+    return "Partial", (f"{matched} of 12 Fig. 7 values match (Reproduction_Audit); mismatched: "
+                       + _with_reasons(fig7.loc[fig7["Status"].ne("match")]))
 
 
 def _refits(ctx: Context) -> Result:
@@ -322,9 +343,9 @@ S1, S2, S3, S4, S5 = ("Step01_Absolute_TFD", "Step02_AOI_Audit", "Step03_EyeTrac
 LOCATION = ("The package is written under the git-ignored outputs root (or --outdir), not inside the original "
             "analysis project: the analysis repository holds code only, so results never enter version control. "
             "Pass --outdir to place it in the analysis project root if preferred.")
-ONE_RUN = ("The statistics come from one verified pipeline run (stage checkpoints, resume, input hashes, refit "
-           "reproduction); the export is a read-only view of that run and can be repeated. Running five separate "
-           "interactive sessions would add no verification and more room for inconsistency.")
+ONE_RUN = ("The command asks for one session per step; the steps were produced instead by one pipeline run "
+           "(stage checkpoints, input hashes, refit reproduction) and exported read-only, so all five steps rest on "
+           "the same inputs. Each step still has its own folder, report and STATUS; the export can be repeated.")
 
 REQUIREMENTS: list[dict[str, Any]] = [
     # Command 00 - A
@@ -574,7 +595,8 @@ REQUIREMENTS: list[dict[str, Any]] = [
                                                 "AdjustedCompetition", "Table_s", "Window_s", "SceneRemainder_s",
                                                 "ValidSceneFixation_s", "ValidTrackingRatio")), Risk=""),
     dict(ID="C05-1d", Command="05", En="Verify S3 wording and direction", Zh="核实 S3 题目与方向",
-         check=fixed("Needs author input", "the questionnaire form is not in the data"), Risk=""),
+         check=confirmed("C05-1d", ("Needs author input", "the questionnaire form is not in the data; supply it as "
+                                               "an author confirmation in the package config")), Risk=""),
     dict(ID="C05-2a", Command="05", En="Matched counts; common non-missing per indicator; per participant; by "
          "condition and round", Zh="匹配规模与可用性",
          check=all_of(sheet(S5, "Indicator_Availability"), sheet(S5, "Participant_Summary"),

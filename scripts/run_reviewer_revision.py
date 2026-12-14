@@ -81,6 +81,9 @@ def _parser() -> argparse.ArgumentParser:
     package.add_argument("--models-config", type=Path,
                          help="r1-models config, used only to draw the AOI overlay from the scene files")
     package.add_argument("--rules", type=Path, help="Supervisor's Command 00 text, copied as REVISION_RULES.md")
+    package.add_argument("--package-config", type=Path,
+                         help="JSON with data_corrections (verification folder), author_confirmations and "
+                              "external_work; see paper_analysis.revision.package_records")
     package.add_argument("--keep-participant-ids", action="store_true",
                          help="Keep the original participant codes (default: replace them by P01, P02, ...; the map "
                               "is written beside the package, never inside it)")
@@ -118,8 +121,11 @@ def _teacher_package(args) -> dict:
     # Default: beside revision_runs/ in the same outputs root (outside git), named after the run.
     root = run_root.parent.parent if run_root.parent.name == "revision_runs" else REPO_ROOT / "outputs"
     outdir = (args.outdir or root / "BAE_Revision" / run_root.name).resolve()
+    from paper_analysis.revision.package_records import load_package_config
+
     return teacher_package.export(run_root, outdir, scenes=scenes, rules=args.rules, repo_commit=_repo_commit(),
-                                  pseudonymize=not args.keep_participant_ids)
+                                  pseudonymize=not args.keep_participant_ids,
+                                  package_config=load_package_config(args.package_config))
 
 
 STAGES = {

@@ -239,6 +239,10 @@ def retention(mapping: pd.DataFrame, qc: pd.DataFrame, trial_level: pd.DataFrame
         ["Participant", "GlobalTrialOrder"])
     status = trial_level[["Participant", "GlobalTrialOrder", "IncludedPrimary", "ValidTrackingRatio"]]
     base = base.merge(status, on=["Participant", "GlobalTrialOrder"], how="left", validate="one_to_one")
+    # Gap time lets R06t show unmappable time in retained and excluded trials alike (R1-6).
+    timing = valid_tracking_duration(qc)[["Participant", "GlobalTrialOrder", "ValidTrackingDuration_s",
+                                          "GapDuration_s", "GapCount"]]
+    base = base.merge(timing, on=["Participant", "GlobalTrialOrder"], how="left", validate="one_to_one")
     reasons = (exclusions.groupby(["Participant", "GlobalTrialOrder"])["Reason"]
                .agg(lambda r: ";".join(sorted({str(v) for v in r if str(v) and str(v) != "nan"})))
                .reset_index())
@@ -410,12 +414,13 @@ def tracking_quality(status: pd.DataFrame, seconds: pd.DataFrame) -> pd.DataFram
     keys = ["Participant", "GlobalTrialOrder"]
     frame = status.merge(seconds[keys + ["RecordingDuration_s", "ValidSceneFixation_s"]], on=keys,
                          how="left", validate="one_to_one")
+    timing = [c for c in ("ValidTrackingDuration_s", "GapDuration_s") if c in frame and frame[c].notna().any()]
     by = ["WWR", "Complexity", "Block"]
     rows = []
     groups = (("retained_primary", frame.loc[frame["Included"]],
-               ["ValidTrackingRatio", "RecordingDuration_s", "ValidSceneFixation_s"]),
+               ["ValidTrackingRatio", "RecordingDuration_s", "ValidSceneFixation_s", *timing]),
               ("not_retained_ratio_available", frame.loc[~frame["Included"] & frame["ValidTrackingRatio"].notna()],
-               ["ValidTrackingRatio"]))
+               ["ValidTrackingRatio", *timing]))
     for sample, sub, measures in groups:
         if sub.empty:
             continue
@@ -442,45 +447,38 @@ def sequence_counts(eye_primary: pd.DataFrame, eeg_common: pd.DataFrame,
     return pd.DataFrame(rows)
 
 
-INTERVAL_CV_LIMIT = 0.05
+# Timestamp-based columns written by the eye QC (paper_analysis.teacher.eye.timestamp_tracking_metrics),
+# renamed here with the seconds suffix used by the revision tables.
+TIMESTAMP_COLUMNS = {"ValidTrackingDuration": "ValidTrackingDuration_s", "MeanSampleInterval": "SampleInterval_s",
+                     "GapDuration": "GapDuration_s", "GapCount": "GapCount",
+                     "GapDuration_gt6ms": "GapDuration_gt6ms_s", "GapDuration_gt50ms": "GapDuration_gt50ms_s",
+                     "GapDuration_gt100ms": "GapDuration_gt100ms_s", "RepeatedTimestamps": "RepeatedTimestamps"}
+TIMESTAMP_BASIS = ("measured from per-sample timestamps: valid samples x mean regular interval; "
+                   "gaps = intervals > 12 ms (rows absent from the export), reported separately")
 
 
 def valid_tracking_duration(qc: pd.DataFrame) -> pd.DataFrame:
-    """Valid tracking time in seconds, only where the sealed QC supports it.
+    """Valid tracking time and gap time in seconds, copied from the eye QC.
 
-    The sealed QC has the sample counts and the recording span (last minus first
-    timestamp, seconds) but not the per-sample timestamps. Valid time is therefore
-    ValidSamples x the trial's mean sample interval, RecordingDuration / (TotalSamples - 1).
-    That is exact only for regular sampling, so it is used only when the mean interval
-    varies by at most 5% (coefficient of variation) across trials; otherwise it stays
-    empty with the reason.
+    The eye QC measures both from the per-sample timestamps of each trial, so every trial
+    with usable timestamps has a value and no acceptance threshold is applied. A QC
+    written before these columns existed has none: the values stay NA with that reason
+    rather than being approximated from the recording span, which gaps would inflate.
     """
     keys = ["Participant", "GlobalTrialOrder"]
-    needed = {"TotalSamples", "ValidSamples", "RecordingDuration"}
-    out = qc[keys].drop_duplicates(keys).copy()
-    if not needed <= set(qc):
-        out["ValidTrackingDuration_s"] = np.nan
-        out["ValidTrackingDuration_status"] = ("not available: sealed QC lacks "
-                                               + ", ".join(sorted(needed - set(qc))))
-        return out
     frame = qc.drop_duplicates(keys)
-    total = pd.to_numeric(frame["TotalSamples"], errors="coerce")
-    valid = pd.to_numeric(frame["ValidSamples"], errors="coerce")
-    span = pd.to_numeric(frame["RecordingDuration"], errors="coerce")
-    interval = (span / (total - 1)).where(total.gt(1) & span.gt(0))
-    cv = float(interval.std(ddof=1) / interval.mean()) if interval.notna().sum() > 1 else np.nan
-    out["SampleInterval_s"] = interval.to_numpy()
-    if np.isfinite(cv) and cv <= INTERVAL_CV_LIMIT:
-        out["ValidTrackingDuration_s"] = (valid * interval).to_numpy()
-        out["ValidTrackingDuration_status"] = np.where(
-            out["ValidTrackingDuration_s"].notna(),
-            f"approximation: ValidSamples x mean sample interval (regular sampling; interval CV {cv:.3f})",
-            "not available: sample counts or recording span missing")
-    else:
-        out["ValidTrackingDuration_s"] = np.nan
-        out["ValidTrackingDuration_status"] = (f"not reconstructed: sample interval irregular across trials "
-                                               f"(CV {cv:.3f} > {INTERVAL_CV_LIMIT})" if np.isfinite(cv)
-                                               else "not reconstructed: sample interval not estimable")
+    out = frame[keys].copy()
+    if "ValidTrackingDuration" not in frame:
+        for column in TIMESTAMP_COLUMNS.values():
+            out[column] = np.nan
+        out["ValidTrackingDuration_status"] = ("not available: the eye QC predates timestamp-based durations; "
+                                               "rerun the eye stage")
+        return out
+    for source, target in TIMESTAMP_COLUMNS.items():
+        out[target] = pd.to_numeric(frame[source], errors="coerce").to_numpy() if source in frame else np.nan
+    stated = frame["TimestampStatus"].astype(str) if "TimestampStatus" in frame else pd.Series("measured", index=frame.index)
+    out["ValidTrackingDuration_status"] = np.where(
+        out["ValidTrackingDuration_s"].notna(), TIMESTAMP_BASIS, stated.to_numpy())
     return out
 
 

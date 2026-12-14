@@ -874,6 +874,50 @@ def recompute_tracking_quality(
     }
 
 
+# A sample-to-sample jump longer than this is a gap: rows the export left out (in the
+# aSee mapped CSVs, time when gaze could not be mapped onto the scene image). Regular
+# intervals are 4-5 ms (about 240 Hz on an integer-millisecond clock), so any cut-off
+# between 6 and 100 ms classifies the same intervals; the alternatives are reported.
+GAP_CUTOFF_S = 0.012
+GAP_SENSITIVITY_CUTOFFS_S = (0.006, 0.050, 0.100)
+
+
+def timestamp_tracking_metrics(timestamps_ms: pd.Series, valid: pd.Series) -> dict[str, Any]:
+    """Valid tracking time and gap time from the per-sample timestamps of one trial.
+
+    ValidTrackingDuration = valid samples x the trial's mean regular interval (the mean of
+    the intervals at or below ``GAP_CUTOFF_S``). GapDuration = sum over gaps of the gap
+    length minus one regular interval. No acceptance threshold is applied: the values are
+    reported as measured, and NA only when the timestamps cannot define them.
+    """
+    names = ["MeanSampleInterval", "ValidTrackingDuration", "GapDuration", "GapCount",
+             "RepeatedTimestamps", *(f"GapDuration_gt{round(c * 1000)}ms" for c in GAP_SENSITIVITY_CUTOFFS_S)]
+    empty = dict.fromkeys(names, np.nan)
+    t = pd.to_numeric(timestamps_ms, errors="coerce").to_numpy(dtype=float) / 1000.0
+    if len(t) < 2 or not np.isfinite(t).all():
+        return {**empty, "TimestampStatus": "not available: missing or non-numeric timestamps"}
+    dt = np.diff(t)
+    if (dt < 0).any():
+        return {**empty, "TimestampStatus": f"not available: {int((dt < 0).sum())} decreasing timestamp(s)"}
+    regular = dt[dt <= GAP_CUTOFF_S]
+    if not len(regular):
+        return {**empty, "TimestampStatus": "not available: no regular sample interval"}
+    interval = float(regular.mean())
+
+    def gap_time(cutoff: float) -> float:
+        return float((dt[dt > cutoff] - interval).clip(min=0).sum())
+
+    return {
+        "MeanSampleInterval": interval,
+        "ValidTrackingDuration": float(np.asarray(valid, dtype=bool).sum() * interval),
+        "GapDuration": gap_time(GAP_CUTOFF_S),
+        "GapCount": int((dt > GAP_CUTOFF_S).sum()),
+        "RepeatedTimestamps": int((dt == 0).sum()),
+        **{f"GapDuration_gt{round(c * 1000)}ms": gap_time(c) for c in GAP_SENSITIVITY_CUTOFFS_S},
+        "TimestampStatus": "measured",
+    }
+
+
 def deduplicate_fixations(
     frame: pd.DataFrame,
     *,
@@ -1305,6 +1349,7 @@ def run_eye_stage2(
             float(timestamp.max() - timestamp.min()) / 1000.0
             if timestamp.notna().sum() > 1 else np.nan
         )
+        quality.update(timestamp_tracking_metrics(timestamp, valid_mask))
         quality["TrackingPassPrimary"] = bool(
             pd.notna(quality["ValidTrackingRatio"])
             and quality["ValidTrackingRatio"] >= primary_threshold

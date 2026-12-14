@@ -61,7 +61,16 @@ COLUMN_DOCS = {
     "RecordingDuration_s": "Recorded trial duration (s)",
     "NonFixation_s": "RecordingDuration_s minus all fixation time (s): saccades, blinks and tracking loss",
     "ValidTrackingRatio": "Valid tracking ratio from the original QC (the 60% retention criterion)",
-    "Mean": "Mean of participant x condition means (Fig. 7 convention)",
+    "ValidTrackingDuration_s": "Valid samples x mean regular sample interval, from per-sample timestamps (s)",
+    "SampleInterval_s": "Mean of the trial's sample intervals at or below 12 ms (s)",
+    "GapDuration_s": "Time missing from the export: intervals > 12 ms minus one regular interval (s); in the "
+                     "aSee mapped CSV, time gaze could not be mapped onto the scene image",
+    "GapCount": "Number of intervals > 12 ms",
+    "GapDuration_gt6ms_s": "GapDuration_s with a 6 ms cut-off (sensitivity)",
+    "GapDuration_gt50ms_s": "GapDuration_s with a 50 ms cut-off (sensitivity)",
+    "GapDuration_gt100ms_s": "GapDuration_s with a 100 ms cut-off (sensitivity)",
+    "RepeatedTimestamps": "Consecutive samples with the same timestamp",
+    "Mean":"Mean of participant x condition means (Fig. 7 convention)",
     "SD": "Standard deviation of participant x condition means",
     "CI95Low": "Lower 95% CI (t distribution, participants as units)",
     "CI95High": "Upper 95% CI (t distribution, participants as units)",
@@ -80,6 +89,7 @@ class Source:
     def __init__(self, run_root: Path):
         self.run_root = Path(run_root)
         self.used: dict[str, dict[str, Any]] = {}
+        self.corrections: dict[str, Any] | None = None   # package_records.data_corrections summary
 
     def path(self, stage: str, name: str) -> Path:
         return self.run_root / STAGE_DIRS[stage] / name
@@ -229,7 +239,10 @@ def step01(src: Source) -> Step:
     step.sample.append((f"Primary eye sample: {sample}.", f"眼动主样本：{sample}。"))
     trial_data = _missing_status(full, _value_columns(full)) if full is not None else None
     if reconciliation is not None:
-        reconciliation = reconciliation.assign(Fig7Target=reconciliation["Key"].astype(str).str.match(FIG7_KEY))
+        from .package_records import mismatch_reasons
+
+        reconciliation = reconciliation.assign(Fig7Target=reconciliation["Key"].astype(str).str.match(FIG7_KEY),
+                                               MismatchReason=mismatch_reasons(reconciliation, src.corrections))
         fig7 = reconciliation.loc[reconciliation["Fig7Target"]]
         matched = int(fig7["Status"].eq("match").sum())
         step.results.append((f"Fig. 7 reproduction: {matched} of {len(fig7)} configured Fig. 7 values match at the "
@@ -247,7 +260,7 @@ def step01(src: Source) -> Step:
         _sheet("Paired_Data", paired, "R01j", "Participant-level pairs behind the paired differences"),
         _sheet("Tracking_Quality", tracking, "R06t"),
         _sheet("Reproduction_Audit", reconciliation, "R09", "Fig7Target marks the 12 Fig. 7 shares; the eye sample "
-               "size keys are also here"),
+               "size keys are also here; MismatchReason explains each mismatch from the data-correction record"),
         _sheet("Share_Reproduction_QA", qa, "R01c"),
         _sheet("Deduplication_Audit", dedup, "R01k", "Fixation de-duplication rule and counts of the sealed run"),
     ]
@@ -277,7 +290,7 @@ def step01(src: Source) -> Step:
         step.sheets.append(_sheet("Fig01_Data", None, "R01f"))
     labels = {"Table_s": "Table (s)", "Window_s": "Window (s)", "SceneRemainder_s": "Remainder (s)",
               "ValidSceneFixation_s": "Total valid scene fixation (s)", "ValidTrackingRatio": "Valid tracking ratio",
-              "ValidTrackingDuration_s": "Valid tracking duration (s, approximation)"}
+              "ValidTrackingDuration_s": "Valid tracking duration (s, from timestamps)"}
     duration_note = "valid tracking duration not in the trial table"
     if full is not None and "ValidTrackingDuration_status" in full:
         duration_note = "; ".join(sorted(full["ValidTrackingDuration_status"].dropna().astype(str).unique()))
@@ -1440,11 +1453,11 @@ ADDITIONAL_WORK = (
          Basis="Retained trials have 60-100% valid tracking, so absolute seconds scale partly with tracking "
                "quality rather than attention.",
          Basis_zh="保留试次的有效追踪率在 60%–100% 之间，绝对秒数部分随追踪质量而非注意变化。",
-         Risk="A ratio, not a duration: report it as supplementary to the absolute seconds. Where the duration "
-              "is NA, the shares (already relative to valid scene fixation) and the valid-tracking ratio in "
-              "Step01 carry this point; the 5% interval limit was set before the real-data run and is not relaxed.",
-         Risk_zh="这是比率而非时长，应作为绝对秒数的补充报告。时长为 NA 时，由份额（本身已相对于有效场景注视）和 Step01 "
-                 "的有效追踪率承担这一说明；5% 的间隔阈值在跑真实数据前设定，不因结果放宽。"),
+         Risk="A ratio, not a duration: report it as supplementary to the absolute seconds. The duration is "
+              "measured from per-sample timestamps (valid samples x mean regular interval) with no acceptance "
+              "threshold; gaps in the export are reported separately as GapDuration_s, not counted as tracking.",
+         Risk_zh="这是比率而非时长，应作为绝对秒数的补充报告。时长由逐样本时间戳直接计算（有效样本数 × 平均正常间隔），"
+                 "不设接受阈值；导出文件中的断档另列为 GapDuration_s，不计入追踪时长。"),
     dict(ID="A02", Item="Table-share WWR contrasts with 95% CI", Reviewer="R1-1",
          Where=("Beyond_Stage1", "TableShare_WWR_contrasts", "TableShare_WWR_contrasts_CR2"),
          Scope="Usage note section 06 defers inferential tests of TFD; these are share contrasts",
@@ -1522,8 +1535,10 @@ COMMAND_QUESTIONS = (
          Risk_zh="按主要原因的计数取决于层级顺序，请老师确认或另定。"),
     dict(ID="Q02", Topic="Absolute seconds and tracking quality", Command="01",
          Point="Absolute seconds of retained trials depend on valid tracking (60-100%). Valid tracking duration "
-               "is reported only when the sampling interval is stable (CV <= 5%), otherwise NA with the reason.",
-         Point_zh="保留试次的绝对秒数受有效追踪率（60%–100%）影响。有效追踪时长只在采样间隔稳定（CV ≤ 5%）时给出，否则为 NA 并注明原因。",
+               "is measured for every trial from its per-sample timestamps; time missing from the export (gaps "
+               "> 12 ms) is reported as GapDuration_s, with 6, 50 and 100 ms cut-offs as sensitivity columns.",
+         Point_zh="保留试次的绝对秒数受有效追踪率（60%–100%）影响。有效追踪时长按逐样本时间戳对每个试次直接计算；"
+                  "导出中缺失的时间（间隔 > 12 ms）另列为 GapDuration_s，并给出 6、50、100 ms 的敏感性列。",
          Risk="Comparing absolute seconds across conditions without A01 can mix attention with tracking quality.",
          Risk_zh="不参考 A01 就比较各条件的绝对秒数，可能把注意与追踪质量混在一起。"),
     dict(ID="Q03", Topic="R1-2 needs a model", Command="05",
@@ -1605,8 +1620,12 @@ def additional_work(out: Path, steps: dict[str, "Step"], family: str = "not reco
 
 def export(run_root: str | Path, outdir: str | Path, *, scenes: dict[str, Any] | None = None,
            rules: str | Path | None = None, python: str | None = None, repo_commit: str | None = None,
-           repo_root: str | Path | None = None, pseudonymize: bool = True) -> dict:
+           repo_root: str | Path | None = None, pseudonymize: bool = True,
+           package_config: dict[str, Any] | None = None) -> dict:
+    from . import package_records as records
     from .teacher_requirements import Context, evaluate
+
+    package_config = package_config or {}
 
     run_root, out = Path(run_root).resolve(), Path(outdir).resolve()
     archive = out.with_name(out.name + ".zip")
@@ -1619,6 +1638,7 @@ def export(run_root: str | Path, outdir: str | Path, *, scenes: dict[str, Any] |
     out.mkdir(parents=True, exist_ok=True)
     python = python or sys.executable
     src = Source(run_root)
+    src.corrections = records.data_corrections(package_config.get("data_corrections"))
     steps = [step01(src), step02(src, scenes), step03(src), step04(src), step05(src), beyond_stage1(src)]
     codes = participant_codes(src) if pseudonymize else {}
     if codes:
@@ -1640,7 +1660,10 @@ def export(run_root: str | Path, outdir: str | Path, *, scenes: dict[str, Any] |
                          "Blocked": "; ".join(blocked)})
     inventory = input_inventory(src)
     write_workbook(out / "Input_Inventory.xlsx", [Sheet("Inputs", inventory, "input_hashes.json"),
-                                                  Sheet("Pending_Files", _pending_files(src), "generated")], audit)
+                                                  Sheet("Pending_Files", _pending_files(src), "generated"),
+                                                  Sheet("Data_Corrections", records.corrections_sheet(src.corrections),
+                                                        "package config", "Aggregate counts only; the per-file "
+                                                        "plan stays with the authors")], audit)
     rules_copied = bool(rules and Path(rules).is_file())
     if rules_copied:
         shutil.copy2(rules, out / "REVISION_RULES.md")
@@ -1651,7 +1674,10 @@ def export(run_root: str | Path, outdir: str | Path, *, scenes: dict[str, Any] |
     (out / "Author_Writing_Notes.md").write_text(AUTHOR_NOTES.replace("{enrichment_note}", _enrichment_note(src)),
                                                  encoding="utf-8")
     register, questions = additional_work(out, {s.folder: s for s in steps}, _questionnaire_wwr_family(src))
+    external = records.external_register(package_config)
     write_workbook(out / "Additional_Work.xlsx", [Sheet("Additional_Work", register, "generated"),
+                                                  Sheet("External_Work", external, "package config",
+                                                        "Done outside the revision pipeline; listed, not attached"),
                                                   Sheet("Questions_on_Commands", questions, "generated")], audit)
     if codes:
         warnings = [f"original participant code left in {hit}" for hit in leak_check(out, codes)]
@@ -1659,7 +1685,8 @@ def export(run_root: str | Path, outdir: str | Path, *, scenes: dict[str, Any] |
         warnings = _id_check(src)
     reconciliation = src.csv("evidence", "R09_manuscript_reconciliation.csv")
     context = Context(out=out, steps={s.folder: s for s in steps}, status=statuses, rules_copied=rules_copied,
-                      privacy_warnings=warnings, reconciliation=reconciliation)
+                      privacy_warnings=warnings, reconciliation=reconciliation,
+                      confirmations=package_config.get("author_confirmations", {}))
     compliance = evaluate(context)
     counts = compliance["Status"].value_counts()
     summary_frame = pd.DataFrame({"Status": counts.index, "Requirements": counts.to_numpy()})
@@ -1680,6 +1707,7 @@ def export(run_root: str | Path, outdir: str | Path, *, scenes: dict[str, Any] |
              "The delivery has two parts: (1) what the supervisor's commands asked for, with the reason for "
              "anything not completed; (2) work we added because it advances the revision, each with its basis "
              "and risk, followed by the points where we question the commands or the manuscript.", "",
+             *records.corrections_lines(src.corrections),
              "## Part 1 - Supervisor requirements", "",
              "Every requirement of Commands 00-05 is listed in `Command_Compliance.xlsx` with its status, the "
              "evidence or the reason, and the risk. Status counts: "
@@ -1702,6 +1730,12 @@ def export(run_root: str | Path, outdir: str | Path, *, scenes: dict[str, Any] |
               "|---|---|---|---|---|---|---|"]
     lines += [f"| {r['ID']} | {r['Item']} | {r['Reviewer point']} | {r['Where']} | {r['Beyond which command scope']} "
               f"| {r['Status']} | {r['Risk']} |" for _, r in register.iterrows()]
+    if len(external):
+        lines += ["", "Work done outside the revision pipeline (listed in `Additional_Work.xlsx`, sheet "
+                  "`External_Work`; numbers not attached):", "", "| ID | Item | Reviewer | Boundary | Risk |",
+                  "|---|---|---|---|---|"]
+        lines += [f"| {r['ID']} | {r['Item']} | {r['Reviewer point']} | {r['Boundary']} | {r['Risk']} |"
+                  for _, r in external.iterrows()]
     lines += ["", "Not exported (outside the commands, judged not to advance the revision): round-interaction and "
               "zero-window logit models (R10e, R03c), the seconds LMM (R01e) and the gaze-centred visibility "
               "proxy (R14), which makes 'in view' follow 'looked at'.", "",

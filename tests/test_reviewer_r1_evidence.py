@@ -68,10 +68,15 @@ def _sources(root: Path, participants: int = 18, seed: int = 5) -> Path:
                        "LogWindowEnrichment": log_window, "AdjustedCompetition": log_table - log_window,
                        "EligibleNonTracking": True})
         total = 7201  # 60 s at 120 Hz: a regular sampling interval
+        gap = float(rng.uniform(0, 3))  # timestamp-based columns as written by the eye QC
         qc.append({"Participant": row.Participant, "GlobalTrialOrder": row.GlobalTrialOrder,
                    "RecordingDuration": duration, "ValidTrackingRatio": ratio, "TotalSamples": total,
                    "ValidSamples": round(ratio * total), "SoftwareTrackingRatio": min(1.0, ratio + 0.02),
-                   "TrackingPass_0.50": ratio >= 0.5, "TrackingPass_0.70": ratio >= 0.7})
+                   "TrackingPass_0.50": ratio >= 0.5, "TrackingPass_0.70": ratio >= 0.7,
+                   "MeanSampleInterval": 1 / 120, "ValidTrackingDuration": round(ratio * total) / 120,
+                   "GapDuration": gap, "GapCount": int(gap > 0), "GapDuration_gt6ms": gap,
+                   "GapDuration_gt50ms": gap, "GapDuration_gt100ms": gap, "RepeatedTimestamps": 0,
+                   "TimestampStatus": "measured"})
         if not included:
             exclusions.append({"Participant": row.Participant, "GlobalTrialOrder": row.GlobalTrialOrder,
                                "Reason": "ValidTrackingRatio_below_60_percent"})
@@ -143,15 +148,26 @@ def test_python_evidence_tables(tmp_path):
     # Supervisor Command 01: full trial table, descriptives with participant bootstrap, differences.
     full = pd.read_csv(out / "R01f_trial_table_primary.csv", encoding="utf-8-sig")
     assert len(full) == summary["eye_trials"]
-    # Regular sampling in the fixture: duration = valid samples x interval = ratio x span (to one sample).
+    # Durations are copied from the timestamp-based QC columns, with no acceptance threshold.
     expected = full["ValidTrackingRatio"] * full["RecordingDuration_s"]
     assert np.allclose(full["ValidTrackingDuration_s"], expected, atol=2 * 60 / 7200)
-    assert full["ValidTrackingDuration_status"].str.startswith("approximation").all()
+    assert full["ValidTrackingDuration_status"].str.startswith("measured from per-sample timestamps").all()
+    assert {"GapDuration_s", "GapCount", "SampleInterval_s", "GapDuration_gt100ms_s"} <= set(full.columns)
     assert {"Table_Visited", "Window_Visited", "Table_per_ValidTracking"} <= set(full.columns)
     assert full.loc[full["Complexity"].eq("C0"), "Equipment_Visited"].isna().all()
     qc_frame = pd.read_excel(tmp_path / "teacher" / "02_eye_stage2" / "02_trial_quality_control.xlsx")
+    # Irregular recording spans no longer matter: nothing is derived from the span.
     irregular = qc_frame.assign(RecordingDuration=qc_frame["RecordingDuration"] * np.linspace(0.5, 1.5, len(qc_frame)))
-    assert stage.valid_tracking_duration(irregular)["ValidTrackingDuration_s"].isna().all()
+    assert stage.valid_tracking_duration(irregular)["ValidTrackingDuration_s"].notna().all()
+    # A QC written before the timestamp columns existed stays NA with the reason, never approximated.
+    legacy = stage.valid_tracking_duration(qc_frame.drop(columns=["ValidTrackingDuration", "GapDuration"]))
+    assert legacy["ValidTrackingDuration_s"].isna().all() and legacy["GapDuration_s"].isna().all()
+    assert legacy["ValidTrackingDuration_status"].str.contains("predates").all()
+    status = pd.read_csv(out / "R06d_eye_trial_status.csv", encoding="utf-8-sig")
+    assert status["GapDuration_s"].notna().all() and len(status) == 18 * 12
+    quality = pd.read_csv(out / "R06t_tracking_quality_by_condition_round.csv", encoding="utf-8-sig")
+    assert {"retained_primary", "not_retained_ratio_available"} <= set(
+        quality.loc[quality["Measure"].eq("GapDuration_s"), "Sample"])
     described = pd.read_csv(out / "R01h_seconds_descriptives_bootstrap.csv", encoding="utf-8-sig")
     table = described.loc[described["Measure"].eq("Table_s")]
     assert (table["BootIterations"] == 5000).all() and (table["BootValid"] == 5000).all()
