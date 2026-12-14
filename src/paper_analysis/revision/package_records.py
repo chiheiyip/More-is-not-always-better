@@ -13,15 +13,19 @@ run and are supplied in a small JSON file (``teacher-package --package-config``)
     authors can settle becomes Completed when the source file exists and contains the
     quote; otherwise it stays open with the reason. The source file is hashed, not copied.
 ``external_work``
-    Analyses done outside the revision pipeline. They are registered with their
-    location, reviewer point and whether they stay within the supervisor's boundary;
-    their numbers are not copied in, because their participant codes are not the
-    package codes.
+    Analyses done outside the revision pipeline (``analysis/supplementary_1213``). They
+    are registered with their location, reviewer point and whether they stay within the
+    supervisor's boundary. Entries within the boundary may name tables to attach
+    (``attach``: {"dir": folder, "files": [...]}); each is copied into
+    ``External_Work/<ID>/`` only if every participant code in it is a package code and
+    every trial row agrees with the package's own design (order, equipment, WWR).
+    Entries beyond the boundary are never attached.
 """
 from __future__ import annotations
 
 import json
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +56,9 @@ def load_package_config(path: str | Path | None) -> dict[str, Any]:
             raise StageBlockedError(f"external_work entry {entry.get('ID', '?')} lacks {', '.join(missing)}")
         if entry["Boundary"] not in BOUNDARIES:
             raise StageBlockedError(f"external_work {entry['ID']}: Boundary must be one of {BOUNDARIES}")
+        if entry.get("attach") and entry["Boundary"] == BOUNDARIES[2]:
+            raise StageBlockedError(f"external_work {entry['ID']} is beyond the supervisor's boundary; "
+                                    "its numbers are not attached")
     return config
 
 
@@ -172,9 +179,74 @@ def confirmation(confirmations: dict[str, Any], requirement: str) -> tuple[str, 
                          f"(SHA256 {file_sha256(source)[:12]}), quoted: \"{quote}\"")
 
 
-def external_register(config: dict[str, Any]) -> pd.DataFrame:
+CODE_COLUMNS = ("code", "Participant")
+
+
+def _design_check(frame: pd.DataFrame, design: pd.DataFrame) -> int:
+    """Rows checked against the package design; raises on any disagreement."""
+    code = next(c for c in CODE_COLUMNS if c in frame)
+    if "GlobalTrialOrder" not in frame:
+        return 0
+    rows = frame.rename(columns={code: "Participant"})
+    if "WWR" not in rows and "ww" in rows:
+        rows = rows.assign(WWR="WWR" + rows["ww"].astype(str))
+    columns = [c for c in ("WWR", "Complexity", "Block") if c in rows]
+    if not columns:
+        return 0
+    rows = rows[["Participant", "GlobalTrialOrder", *columns]].drop_duplicates()
+    if "WWR" in rows:
+        rows["WWR"] = rows["WWR"].astype(str).map(lambda v: v if v.startswith("WWR") else f"WWR{v}")
+    text = lambda s: s.astype(str).str.replace(r"\.0$", "", regex=True)  # noqa: E731 - 1 and 1.0 alike
+    rows["GlobalTrialOrder"] = pd.to_numeric(rows["GlobalTrialOrder"]).astype(int)
+    design = design.assign(GlobalTrialOrder=pd.to_numeric(design["GlobalTrialOrder"]).astype(int))
+    merged = rows.merge(design, on=["Participant", "GlobalTrialOrder"], how="left", suffixes=("", "_package"),
+                        indicator=True)
+    if merged["_merge"].ne("both").any():
+        raise StageBlockedError("attached table has trials that are not in the package design")
+    for column in columns:
+        if (text(merged[column]) != text(merged[f"{column}_package"])).any():
+            raise StageBlockedError(f"attached table disagrees with the package design on {column}")
+    return int(len(rows))
+
+
+def attach_external(out: Path, config: dict[str, Any], package_codes: set[str],
+                    design: pd.DataFrame | None) -> tuple[dict[str, str], pd.DataFrame]:
+    """Copy the tables named by ``attach`` after the code and design checks; returns status and manifest."""
+    status, manifest = {}, []
+    for entry in config.get("external_work", []):
+        attach = entry.get("attach")
+        if not attach:
+            continue
+        if not package_codes or design is None:
+            raise StageBlockedError("external tables are attached only to a pseudonymized package with its design")
+        folder, target = Path(attach["dir"]), out / "External_Work" / entry["ID"]
+        target.mkdir(parents=True, exist_ok=False)
+        for name in attach["files"]:
+            source = folder / name
+            if source.suffix.lower() != ".csv" or not source.is_file():
+                raise StageBlockedError(f"external_work {entry['ID']}: {source} is not a CSV file")
+            frame = pd.read_csv(source, encoding="utf-8-sig", low_memory=False)
+            code = next((c for c in CODE_COLUMNS if c in frame), None)
+            checked = 0
+            if code is not None:
+                unknown = set(frame[code].dropna().astype(str)) - package_codes
+                if unknown:
+                    raise StageBlockedError(f"external_work {entry['ID']}: {name} has {len(unknown)} participant "
+                                            "code(s) that are not package codes")
+                checked = _design_check(frame, design)
+            shutil.copy2(source, target / name)
+            manifest.append({"ID": entry["ID"], "File": f"External_Work/{entry['ID']}/{name}", "Rows": len(frame),
+                             "SHA256": file_sha256(source), "ParticipantColumn": code or "none",
+                             "TrialRowsCheckedAgainstDesign": checked})
+        status[entry["ID"]] = f"yes: External_Work/{entry['ID']} ({len(attach['files'])} tables)"
+    columns = ["ID", "File", "Rows", "SHA256", "ParticipantColumn", "TrialRowsCheckedAgainstDesign"]
+    return status, pd.DataFrame(manifest, columns=columns)
+
+
+def external_register(config: dict[str, Any], attached: dict[str, str] | None = None) -> pd.DataFrame:
+    attached = attached or {}
     rows = [{"ID": e["ID"], "Item": e["Item"], "Reviewer point": e["Reviewer"], "Location": e["Location"],
-             "Boundary": e["Boundary"], "In this package": "no: listed only",
+             "Boundary": e["Boundary"], "In this package": attached.get(e["ID"], "no: listed only"),
              "Why it advances the paper": e["Advances"], "作用": e["Advances_zh"], "Basis": e["Basis"],
              "依据": e["Basis_zh"], "Risk": e["Risk"], "风险": e["Risk_zh"]}
             for e in config.get("external_work", [])]

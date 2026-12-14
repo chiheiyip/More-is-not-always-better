@@ -1674,10 +1674,19 @@ def export(run_root: str | Path, outdir: str | Path, *, scenes: dict[str, Any] |
     (out / "Author_Writing_Notes.md").write_text(AUTHOR_NOTES.replace("{enrichment_note}", _enrichment_note(src)),
                                                  encoding="utf-8")
     register, questions = additional_work(out, {s.folder: s for s in steps}, _questionnaire_wwr_family(src))
-    external = records.external_register(package_config)
+    design = None
+    status_table = src.csv("evidence", "R06d_eye_trial_status.csv")
+    if codes and status_table is not None:
+        design = status_table[["Participant", "GlobalTrialOrder", "WWR", "Complexity", "Block"]].assign(
+            Participant=status_table["Participant"].astype(str).map(_numeric_form).map(codes))
+    attached, attached_files = records.attach_external(out, package_config, set(codes.values()), design)
+    external = records.external_register(package_config, attached)
     write_workbook(out / "Additional_Work.xlsx", [Sheet("Additional_Work", register, "generated"),
                                                   Sheet("External_Work", external, "package config",
-                                                        "Done outside the revision pipeline; listed, not attached"),
+                                                        "Done outside the revision pipeline (analysis/"
+                                                        "supplementary_1213); attached only within the boundary"),
+                                                  Sheet("External_Files", attached_files, "package config",
+                                                        "Attached tables: codes and trial design checked"),
                                                   Sheet("Questions_on_Commands", questions, "generated")], audit)
     if codes:
         warnings = [f"original participant code left in {hit}" for hit in leak_check(out, codes)]
@@ -1734,11 +1743,12 @@ def export(run_root: str | Path, outdir: str | Path, *, scenes: dict[str, Any] |
     lines += [f"| {r['ID']} | {r['Item']} | {r['Reviewer point']} | {r['Where']} | {r['Beyond which command scope']} "
               f"| {r['Status']} | {r['Risk']} |" for _, r in register.iterrows()]
     if len(external):
-        lines += ["", "Work done outside the revision pipeline (listed in `Additional_Work.xlsx`, sheet "
-                  "`External_Work`; numbers not attached):", "", "| ID | Item | Reviewer | Boundary | Risk |",
-                  "|---|---|---|---|---|"]
-        lines += [f"| {r['ID']} | {r['Item']} | {r['Reviewer point']} | {r['Boundary']} | {r['Risk']} |"
-                  for _, r in external.iterrows()]
+        lines += ["", "Work done outside the revision pipeline, rerun from `analysis/supplementary_1213` (listed in "
+                  "`Additional_Work.xlsx`, sheet `External_Work`; attached tables are in `External_Work/` and "
+                  "were checked for package codes and trial design, sheet `External_Files`):", "",
+                  "| ID | Item | Reviewer | Boundary | In this package | Risk |", "|---|---|---|---|---|---|"]
+        lines += [f"| {r['ID']} | {r['Item']} | {r['Reviewer point']} | {r['Boundary']} | {r['In this package']} "
+                  f"| {r['Risk']} |" for _, r in external.iterrows()]
     lines += ["", "Not exported (outside the commands, judged not to advance the revision): round-interaction and "
               "zero-window logit models (R10e, R03c), the seconds LMM (R01e) and the gaze-centred visibility "
               "proxy (R14), which makes 'in view' follow 'looked at'.", "",

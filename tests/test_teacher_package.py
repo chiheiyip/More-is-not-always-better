@@ -358,3 +358,49 @@ def test_confirmation_needs_the_quoted_text(tmp_path):
     bad.write_text('{"external_work": [{"ID": "X"}]}', encoding="utf-8")
     with pytest.raises(StageBlockedError):
         records.load_package_config(bad)
+
+
+def _external_table(run: Path, folder: Path, shuffle_wwr: bool = False) -> Path:
+    """A supplementary table keyed by package codes, as analysis/supplementary_1213 writes it."""
+    src = teacher_package.Source(run)
+    codes = teacher_package.participant_codes(src)
+    status = pd.read_csv(run / "reviewer_r1_evidence" / "R06d_eye_trial_status.csv", encoding="utf-8-sig")
+    table = pd.DataFrame({"code": status["Participant"].astype(str).map(teacher_package._numeric_form).map(codes),
+                          "GlobalTrialOrder": status["GlobalTrialOrder"], "Complexity": status["Complexity"],
+                          "ww": status["WWR"].str[3:].astype(int), "Gap_s": 1.0})
+    if shuffle_wwr:
+        table["ww"] = table["ww"].map({15: 45, 45: 75, 75: 15})
+    folder.mkdir()
+    table.to_csv(folder / "B01_gap_by_trial_all684.csv", index=False, encoding="utf-8-sig")
+    return folder
+
+
+def _attach_config(tmp_path: Path, folder: Path, boundary: str = "beyond Stage 1: provisional") -> dict:
+    entry = {"ID": "X03", "Item": "Gap bounds", "Reviewer": "R1-6", "Location": "gap_bounds",
+             "Boundary": boundary, "Advances": "a", "Advances_zh": "a", "Basis": "b", "Basis_zh": "b",
+             "Risk": "r", "Risk_zh": "r", "attach": {"dir": str(folder), "files": ["B01_gap_by_trial_all684.csv"]}}
+    path = tmp_path / f"attach_{folder.name}.json"
+    path.write_text(__import__("json").dumps({"external_work": [entry]}), encoding="utf-8")
+    return path
+
+
+def test_external_tables_are_attached_only_with_package_codes_and_matching_design(run_root, tmp_path):
+    from paper_analysis.revision import package_records as records
+
+    run, scenes = run_root
+    good = _external_table(run, tmp_path / "good")
+    out = tmp_path / "pkg"
+    teacher_package.export(run, out, scenes=scenes,
+                           package_config=records.load_package_config(_attach_config(tmp_path, good)))
+    assert (out / "External_Work" / "X03" / "B01_gap_by_trial_all684.csv").is_file()
+    files = pd.read_excel(out / "Additional_Work.xlsx", sheet_name="External_Files")
+    assert files["TrialRowsCheckedAgainstDesign"].item() == 18 * 12
+    register = pd.read_excel(out / "Additional_Work.xlsx", sheet_name="External_Work")
+    assert register["In this package"].item().startswith("yes: External_Work/X03")
+    bad = _external_table(run, tmp_path / "bad", shuffle_wwr=True)
+    with pytest.raises(StageBlockedError, match="disagrees with the package design on WWR"):
+        teacher_package.export(run, tmp_path / "pkg_bad", scenes=scenes,
+                               package_config=records.load_package_config(_attach_config(tmp_path, bad)))
+    with pytest.raises(StageBlockedError, match="beyond the supervisor's boundary"):
+        records.load_package_config(_attach_config(tmp_path, good, "beyond the supervisor's boundary: internal "
+                                                   "exploration, numbers not attached"))

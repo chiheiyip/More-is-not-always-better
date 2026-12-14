@@ -1,0 +1,13 @@
+{
+  "_comment": "Copy to supplementary_1213.local.json (git-ignored) and fill in local paths. See analysis/supplementary_1213/README.md.",
+  "data_root": "E:/data/root (contains 顺序1/ with the scene panoramas)",
+  "run_local": "<run>/local_only (eye.json, revision.json, 02_eye_stage2/, revision_run/)",
+  "package_dir": "<BAE_Revision>/<package> (Step02_AOI_Audit/Assets holds the AOI masks)",
+  "code_map": "<BAE_Revision>/<package>_PARTICIPANT_CODE_MAP_LOCAL_ONLY.csv",
+  "correction_dir": "<folder with verification.json and CSV_SHA256_plan.csv>",
+  "python02_dir": "<folder with local_only/index.json and QA/P25_edges.csv> (p25 only)",
+  "out_root": "<new folder for the outputs>",
+  "rscript": "<repo>/scripts/portable_rscript.cmd",
+  "backup_dir": "<raw eye folder backup taken before the correction> (correction only)",
+  "eye_data_dir": "<current raw eye folder> (correction only)"
+}
