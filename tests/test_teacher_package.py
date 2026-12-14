@@ -306,6 +306,14 @@ def test_package_config_discloses_corrections_and_settles_confirmed_items(run_ro
     from paper_analysis.revision import package_records as records
 
     run, scenes = run_root
+    run = Path(shutil.copytree(run, tmp_path / "run"))       # a sample-size mismatch, as after the correction
+    r09 = run / "reviewer_r1_evidence" / "R09_manuscript_reconciliation.csv"
+    pd.concat([pd.read_csv(r09, encoding="utf-8-sig"),
+               pd.DataFrame([{"Key": "Eye|Sample|participants", "ManuscriptValue": 46, "Computed": 47,
+                              "Status": "mismatch"},
+                             {"Key": "Eye|Sample|trials", "Status": "match"},
+                             {"Key": "Eye|Registered|participants", "Status": "match"}])]
+              ).to_csv(r09, index=False, encoding="utf-8-sig")
     form = tmp_path / "form.txt"
     form.write_text("Q2.3. S3. 看这个空间的时候，我能把注意力 主要放在球桌区域。（1-7）", encoding="utf-8")
     external = {"ID": "X01", "Item": "Off-map gap bounds", "Reviewer": "R1-6", "Location": "external folder",
@@ -329,6 +337,8 @@ def test_package_config_discloses_corrections_and_settles_confirmed_items(run_ro
     audit = pd.read_excel(out / "Step01_Absolute_TFD" / "01_Absolute_TFD.xlsx", sheet_name="Reproduction_Audit")
     assert "MismatchReason" in audit
     compliance = pd.read_excel(out / "Command_Compliance.xlsx", sheet_name="Requirements").set_index("ID")
+    assert "60% retention" in compliance.loc["C00-A5", "Evidence or reason"]
+    assert "no data-correction record" not in " ".join(compliance["Evidence or reason"].astype(str))
     assert compliance.loc["C05-1d", "Status"] == "Completed"
     assert "author confirmation" in compliance.loc["C05-1d", "Evidence or reason"]
     assert "would add no verification" not in compliance.loc["C00-C1", "Evidence or reason"]

@@ -1684,6 +1684,9 @@ def export(run_root: str | Path, outdir: str | Path, *, scenes: dict[str, Any] |
     else:
         warnings = _id_check(src)
     reconciliation = src.csv("evidence", "R09_manuscript_reconciliation.csv")
+    if reconciliation is not None:          # the same reasons as Step01 Reproduction_Audit
+        reconciliation = reconciliation.assign(
+            MismatchReason=records.mismatch_reasons(reconciliation, src.corrections))
     context = Context(out=out, steps={s.folder: s for s in steps}, status=statuses, rules_copied=rules_copied,
                       privacy_warnings=warnings, reconciliation=reconciliation,
                       confirmations=package_config.get("author_confirmations", {}))
