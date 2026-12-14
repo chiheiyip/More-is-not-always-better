@@ -2,6 +2,8 @@ from common1213 import *
 from html import escape
 import zipfile
 def get(n):return df(next(data.glob(n+'_*.csv')))
+# The prose below quotes numbers from these tables (finding: hard-coded text can go stale).
+prose_checked(Path(__file__).with_suffix('.prose_tables.json'),data,sorted(p.name for p in data.glob('[GST]0*.csv')))
 def table(head,rows):
  return '<div class="wrap"><table><thead><tr>'+''.join('<th>'+s+'</th>' for s in head.split('|'))+'</tr></thead><tbody>'+''.join('<tr>'+''.join('<td>'+str(v)+'</td>' for v in row)+'</tr>' for row in rows)+'</tbody></table></div>'
 def fmt(x):return f'{x:+.2f}'.replace('-','−')

@@ -2,7 +2,7 @@ from pathlib import Path
 import cv2,numpy as np,pandas as pd,json,hashlib,sys,os
 from concurrent.futures import ThreadPoolExecutor
 cv2.setNumThreads(1)
-from common1213 import im,base,assets,df,masks,keep,loc,sha,config,correction
+from common1213 import im,base,assets,df,masks,keep,loc,sha,config,correction,prose_checked
 root=Path(config['out_root'])/'p25';work=root/'local_only';tables=root/'tables'
 work.mkdir(parents=True,exist_ok=True);tables.mkdir(parents=True,exist_ok=True)
 prev=Path(config['out_root'])/'transitions_geometry'

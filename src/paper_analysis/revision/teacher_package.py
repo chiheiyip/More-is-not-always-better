@@ -62,10 +62,15 @@ COLUMN_DOCS = {
     "NonFixation_s": "RecordingDuration_s minus all fixation time (s): saccades, blinks and tracking loss",
     "ValidTrackingRatio": "Valid tracking ratio from the original QC (the 60% retention criterion)",
     "ValidTrackingDuration_s": "Valid samples x mean regular sample interval, from per-sample timestamps (s)",
+    "MappedSampleDuration_s": "All exported samples x mean regular sample interval (s): time gaze was on the "
+                              "scene image, valid or not; the samples fixations are detected on",
+    "Table_per_MappedTime": "Table_s / MappedSampleDuration_s (A01)",
+    "Window_per_MappedTime": "Window_s / MappedSampleDuration_s (A01)",
+    "ValidSceneFixation_per_MappedTime": "ValidSceneFixation_s / MappedSampleDuration_s (A01)",
     "SampleInterval_s": "Mean of the trial's sample intervals at or below 12 ms (s)",
     "GapDuration_s": "Time missing from the export: intervals > 12 ms minus one regular interval (s); in the "
                      "aSee mapped CSV, time gaze could not be mapped onto the scene image",
-    "GapCount": "Number of intervals > 12 ms",
+    "GapCount": "Number of intervals > 12 ms (compared in integer milliseconds)",
     "GapDuration_gt6ms_s": "GapDuration_s with a 6 ms cut-off (sensitivity)",
     "GapDuration_gt50ms_s": "GapDuration_s with a 50 ms cut-off (sensitivity)",
     "GapDuration_gt100ms_s": "GapDuration_s with a 100 ms cut-off (sensitivity)",
@@ -1445,19 +1450,22 @@ def _pending_files(src: Source) -> pd.DataFrame:
 # Each entry names the reviewer point, what it does for the paper, which command scope it goes beyond (by
 # section, not quoted), the basis for doing it anyway, and the risk. "Where" lists the package sheets or files.
 ADDITIONAL_WORK = (
-    dict(ID="A01", Item="Fixation seconds per valid-tracking second", Reviewer="R1-1",
-         Where=("Step01_Absolute_TFD", "Trial_Data", "Table_per_ValidTracking"),
+    dict(ID="A01", Item="Fixation seconds per second of mapped gaze samples", Reviewer="R1-1",
+         Where=("Step01_Absolute_TFD", "Trial_Data", "Table_per_MappedTime"),
          Scope="Command 01 asks for absolute seconds; this is added alongside, not instead",
          Advances="Separates gaze allocation from tracking quality when absolute seconds are compared.",
          Advances_zh="把注视分配与追踪质量分开，便于解释绝对秒数的差异。",
          Basis="Retained trials have 60-100% valid tracking, so absolute seconds scale partly with tracking "
                "quality rather than attention.",
          Basis_zh="保留试次的有效追踪率在 60%–100% 之间，绝对秒数部分随追踪质量而非注意变化。",
-         Risk="A ratio, not a duration: report it as supplementary to the absolute seconds. The duration is "
-              "measured from per-sample timestamps (valid samples x mean regular interval) with no acceptance "
-              "threshold; gaps in the export are reported separately as GapDuration_s, not counted as tracking.",
-         Risk_zh="这是比率而非时长，应作为绝对秒数的补充报告。时长由逐样本时间戳直接计算（有效样本数 × 平均正常间隔），"
-                 "不设接受阈值；导出文件中的断档另列为 GapDuration_s，不计入追踪时长。"),
+         Risk="A ratio, not a duration: report it as supplementary to the absolute seconds. The denominator is "
+              "mapped sample time (all exported samples x mean regular interval, from per-sample timestamps), "
+              "not valid tracking duration: a fixation counts in full when any of its samples is valid, so TFD "
+              "exceeds valid-sample time in many trials and that ratio is not a proportion. Gaps in the export "
+              "are reported separately as GapDuration_s.",
+         Risk_zh="这是比率而非时长，应作为绝对秒数的补充报告。分母为映射样本时间（导出的全部样本数 × 平均正常间隔，"
+                 "由逐样本时间戳计算），而非有效追踪时长：注视只要含一个有效样本即按全长计入 TFD，"
+                 "许多试次的 TFD 超过有效样本时间，该比值不是比例。导出文件中的断档另列为 GapDuration_s。"),
     dict(ID="A02", Item="Table-share WWR contrasts with 95% CI", Reviewer="R1-1",
          Where=("Beyond_Stage1", "TableShare_WWR_contrasts", "TableShare_WWR_contrasts_CR2"),
          Scope="Usage note section 06 defers inferential tests of TFD; these are share contrasts",

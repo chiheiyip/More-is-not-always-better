@@ -129,6 +129,30 @@ def duration_or_reasoned_na(ctx: Context) -> Result:
     return "Not done", "empty without a recorded reason"
 
 
+def aoi_per_tracking_time(ctx: Context) -> Result:
+    """Command 01 asks for AOI TFD / valid tracking duration; the package divides by mapped sample time.
+
+    A fixation enters TFD in full when any of its samples passes the validity rule, so TFD and the
+    valid-sample duration cover different samples. The check reports how often the literal ratio
+    would exceed 1, the reason the denominator was changed.
+    """
+    found = _find(ctx, "Step01_Absolute_TFD", "Trial_Data")
+    needed = ("ValidSceneFixation_s", "ValidTrackingDuration_s", "MappedSampleDuration_s", "Table_per_MappedTime")
+    if found is None or not set(needed) <= set(found.frame.columns):
+        return "Not done", "Trial_Data lacks " + ", ".join(c for c in needed if found is None or c not in found.frame)
+    frame = found.frame.apply(lambda c: pd.to_numeric(c, errors="coerce") if c.name in needed else c)
+    if frame["Table_per_MappedTime"].isna().all():
+        return duration_or_reasoned_na(ctx)
+    literal = frame["ValidSceneFixation_s"] / frame["ValidTrackingDuration_s"].where(frame["ValidTrackingDuration_s"].gt(0))
+    mapped = frame["ValidSceneFixation_s"] / frame["MappedSampleDuration_s"].where(frame["MappedSampleDuration_s"].gt(0))
+    return "Deviated", (
+        f"AOI TFD is divided by mapped sample time (all exported samples x regular interval), not by valid tracking "
+        f"duration: a fixation counts in full when any of its samples is valid, so total valid scene fixation exceeds "
+        f"valid tracking duration in {int(literal.gt(1).sum())} of {int(literal.notna().sum())} trials (max "
+        f"{literal.max():.3f}); per mapped time the maximum is {mapped.max():.3f}. Valid tracking duration is "
+        f"reported separately (ValidTrackingDuration_s).")
+
+
 def rows_where(folder: str, name: str, column: str, value: str, status_column: str,
                ok: str) -> Callable[[Context], Result]:
     """Completed when rows with ``column == value`` exist and every status starts with ``ok``."""
@@ -420,7 +444,8 @@ REQUIREMENTS: list[dict[str, Any]] = [
          "valid tracking duration", Zh="TFD、份额、Visited、追踪比例与时长",
          check=sheet(S1, "Trial_Data", ("Table_s", "Window_s", "Equipment_s", "ValidSceneFixation_s", "TableShare",
                                         "WindowShare", "Table_Visited", "Window_Visited", "ValidTrackingRatio")),
-         Risk="Valid tracking duration in seconds stays empty with its status: no documented definition."),
+         Risk="Valid tracking duration = samples passing the validity rule x mean regular interval, from per-sample "
+              "timestamps; no acceptance threshold."),
     dict(ID="C01-2c", Command="01", En="Fixation events de-duplicated by unique key; coordinate/duration consistency, "
          "duplicates and invalid coordinates checked", Zh="Fixation 去重与一致性核查",
          check=sheet(S1, "Deduplication_Audit"), Risk="Event-level counts need the sealed event table."),
@@ -446,10 +471,10 @@ REQUIREMENTS: list[dict[str, Any]] = [
                       sheet(S1, "Paired_Data")), Risk="Descriptive; not model contrasts."),
     dict(ID="C01-3e", Command="01", En="AOI TFD / valid tracking duration if the duration is reliable",
          Zh="AOI TFD/有效追踪时长",
-         check=duration_or_reasoned_na,
-         Risk="Duration = valid samples x mean sample interval, used only when the interval is regular across "
-              "trials (CV <= 5%); per-sample timestamps are not in the sealed QC. The authors should confirm a "
-              "fixed sampling rate. Never ratio x 60 s."),
+         check=aoi_per_tracking_time,
+         Risk="TFD and valid tracking duration count different samples (a fixation counts in full if any of its "
+              "samples is valid), so TFD / valid tracking duration is not a proportion. The package divides by "
+              "mapped sample time instead; the supervisor should accept or reject this denominator. Never ratio x 60 s."),
     dict(ID="C01-4", Command="01", En="Sheets: Trial_Data, Participant_Condition, TFD_Statistics, Share_Statistics, "
          "Condition_Differences, Tracking_Quality, Fig01-03_Data, Reproduction_Audit", Zh="工作表清单",
          check=all_of(*(sheet(S1, n) for n in ("Trial_Data", "Participant_Condition", "TFD_Statistics",

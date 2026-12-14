@@ -23,6 +23,7 @@ def masks(k):
  v=a['ValidScene'];a['Background']=v&~(a['Window']|a['Table']|a.get('Equipment',False))
  return a
 ids=df(Path(config['code_map'])).set_index('OriginalCode').PackageCode.to_dict()
+from prose_guard import prose_checked  # noqa: E402,F401 - re-exported for the report scripts
 trials=df(loc/'02_eye_stage2/eye_stage2_model_input.csv')
 trials['code']=trials.Participant.map(ids)
 keep=trials[trials.IncludedPrimary].copy()

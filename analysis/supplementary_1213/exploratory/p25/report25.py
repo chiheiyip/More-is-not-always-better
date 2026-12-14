@@ -1,5 +1,7 @@
 from reviewpoint import *
 import zipfile
+# The prose below quotes numbers from these tables (finding: hard-coded text can go stale).
+prose_checked(Path(__file__).with_suffix('.prose_tables.json'),tables,['P25_summary.csv','candidate_QA.csv','side_check.csv','video_border.csv','sources.csv'])
 p=df(tables/'P25_summary.csv')
 def tb(head,rows):
  return '<div class="scroll"><table><thead><tr>'+''.join('<th>'+s+'</th>' for s in head.split('|'))+'</tr></thead><tbody>'+''.join('<tr>'+''.join('<td>'+str(x)+'</td>' for x in r)+'</tr>' for r in rows)+'</tbody></table></div>'

@@ -59,3 +59,19 @@ def test_paired_bounds_are_participant_mean_differences(tmp_path):
     assert b02.loc[b02["measure"].eq("table s"), "mean"].eq(0).all()
     b02b = pd.read_csv(tmp_path / "tables" / "B02b_gap_by_condition_primary434.csv", encoding="utf-8-sig")
     assert b02b["trials"].eq(6).all() and b02b["participants"].eq(3).all()
+
+
+def test_report_text_is_tied_to_the_tables_it_quotes(tmp_path, monkeypatch):
+    guard = _load("supp_prose", HERE / "prose_guard.py")
+    table, manifest = tmp_path / "T.csv", tmp_path / "report.prose_tables.json"
+    table.write_text("a\n1\n", encoding="utf-8")
+    monkeypatch.setenv("SUPP1213_RECORD_PROSE", "1")
+    guard.prose_checked(manifest, tmp_path, ["T.csv"])
+    monkeypatch.delenv("SUPP1213_RECORD_PROSE")
+    guard.prose_checked(manifest, tmp_path, ["T.csv"])          # unchanged: passes
+    table.write_text("a\n2\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="T.csv"):
+        guard.prose_checked(manifest, tmp_path, ["T.csv"])
+    for report in ("exploratory/geometry/report.py", "exploratory/p25/report25.py"):
+        assert "prose_checked(" in (HERE / report).read_text(encoding="utf-8")
+        assert (HERE / report).with_suffix(".prose_tables.json").is_file()

@@ -74,6 +74,7 @@ def _sources(root: Path, participants: int = 18, seed: int = 5) -> Path:
                    "ValidSamples": round(ratio * total), "SoftwareTrackingRatio": min(1.0, ratio + 0.02),
                    "TrackingPass_0.50": ratio >= 0.5, "TrackingPass_0.70": ratio >= 0.7,
                    "MeanSampleInterval": 1 / 120, "ValidTrackingDuration": round(ratio * total) / 120,
+                   "MappedSampleDuration": total / 120, "LongestGap": gap,
                    "GapDuration": gap, "GapCount": int(gap > 0), "GapDuration_gt6ms": gap,
                    "GapDuration_gt50ms": gap, "GapDuration_gt100ms": gap, "RepeatedTimestamps": 0,
                    "TimestampStatus": "measured"})
@@ -153,7 +154,10 @@ def test_python_evidence_tables(tmp_path):
     assert np.allclose(full["ValidTrackingDuration_s"], expected, atol=2 * 60 / 7200)
     assert full["ValidTrackingDuration_status"].str.startswith("measured from per-sample timestamps").all()
     assert {"GapDuration_s", "GapCount", "SampleInterval_s", "GapDuration_gt100ms_s"} <= set(full.columns)
-    assert {"Table_Visited", "Window_Visited", "Table_per_ValidTracking"} <= set(full.columns)
+    assert {"Table_Visited", "Window_Visited", "Table_per_MappedTime"} <= set(full.columns)
+    # A01 divides by mapped sample time (all exported samples), not by valid-sample time.
+    assert np.allclose(full["Table_per_MappedTime"], full["Table_s"] / full["MappedSampleDuration_s"])
+    assert (full["MappedSampleDuration_s"] >= full["ValidTrackingDuration_s"]).all()
     assert full.loc[full["Complexity"].eq("C0"), "Equipment_Visited"].isna().all()
     qc_frame = pd.read_excel(tmp_path / "teacher" / "02_eye_stage2" / "02_trial_quality_control.xlsx")
     # Irregular recording spans no longer matter: nothing is derived from the span.

@@ -49,7 +49,11 @@ def main(outdir: Path) -> None:
         backup.append(sha(BACKUP / path.relative_to(TARGET)))
     rows["current_sha256"], rows["backup_sha256"] = current, backup
     others = sorted(p for p in TARGET.rglob("*") if p.is_file() and p.suffix.lower() != ".csv")
-    unchanged_other = [p for p in others if sha(p) == sha(BACKUP / p.relative_to(TARGET))]
+    backup_others = sorted(p for p in BACKUP.rglob("*") if p.is_file() and p.suffix.lower() != ".csv")
+    unchanged_other = [p for p in others if (BACKUP / p.relative_to(TARGET)).is_file()
+                       and sha(p) == sha(BACKUP / p.relative_to(TARGET))]
+    current_csv = sorted(p for p in TARGET.rglob("*") if p.is_file() and p.suffix.lower() == ".csv")
+    backup_files = sum(1 for p in BACKUP.rglob("*") if p.is_file())
     checks = {
         "plan_old_equals_backup": bool((rows["old"] == rows["backup_sha256"]).all()),
         "plan_new_equals_current": bool((rows["new"] == rows["current_sha256"]).all()),
@@ -63,11 +67,19 @@ def main(outdir: Path) -> None:
         "duplicate_groups": int((rows["current_sha256"].value_counts() > 1).sum()),
         "non_csv_files": len(others),
         "non_csv_unchanged": len(unchanged_other),
-        "backup_files_present": len(rows) + len(others),
+        "backup_files": backup_files,
+        # Booleans below are the pass conditions; counts above are reported for the record.
+        "plan_covers_every_current_csv": len(current_csv) == len(rows)
+                                         and {p.resolve() for p in current_csv} == {Path(p).resolve() for p in rows["CSVFile"]},
+        "non_csv_all_unchanged": len(unchanged_other) == len(others),
+        "non_csv_same_set_as_backup": [p.relative_to(TARGET) for p in others] == [p.relative_to(BACKUP) for p in backup_others],
+        "csv_all_distinct": int(rows["current_sha256"].nunique()) == len(rows),
     }
-    compared = {key: (recorded[key], checks[key]) for key in ("csv_count", "replaced_1_C1W75", "unchanged_csv",
-                                                             "distinct_csv_sha256", "duplicate_groups")
-                if key in recorded}
+    recorded_as = {"files": len(rows) + len(others), "backup_verified": backup_files}
+    keys = ("csv_count", "replaced_1_C1W75", "unchanged_csv", "distinct_csv_sha256", "duplicate_groups",
+            "files", "backup_verified")
+    compared = {key: (recorded[key], checks.get(key, recorded_as.get(key))) for key in keys if key in recorded}
+    checks["verification_json_keys_compared"] = sorted(compared)
     checks["agrees_with_verification_json"] = all(a == b for a, b in compared.values())
     (outdir / "correction_recheck.json").write_text(json.dumps(checks, indent=2), encoding="utf-8")
     print(json.dumps(checks, indent=2))

@@ -91,8 +91,8 @@ BOOTSTRAP_SEED = 20261212
 WWR_STEPS = (("WWR15", "WWR45"), ("WWR45", "WWR75"), ("WWR15", "WWR75"))
 TFD_MEASURES = ["Table_s", "Window_s", "Equipment_s", "Background_s", "SceneRemainder_s", "ValidSceneFixation_s",
                 "OffStimulus_s", "NonFixation_s", "RecordingDuration_s", "ValidTrackingRatio",
-                "ValidTrackingDuration_s", "Table_per_ValidTracking", "Window_per_ValidTracking",
-                "ValidSceneFixation_per_ValidTracking"]
+                "ValidTrackingDuration_s", "MappedSampleDuration_s", "Table_per_MappedTime",
+                "Window_per_MappedTime", "ValidSceneFixation_per_MappedTime"]
 CORE_OUTCOMES = ["TableShare", "WindowShare", "RawCompetition", "LogTableEnrichment", "LogWindowEnrichment",
                  "AdjustedCompetition"]
 
@@ -449,11 +449,13 @@ def sequence_counts(eye_primary: pd.DataFrame, eeg_common: pd.DataFrame,
 
 # Timestamp-based columns written by the eye QC (paper_analysis.teacher.eye.timestamp_tracking_metrics),
 # renamed here with the seconds suffix used by the revision tables.
-TIMESTAMP_COLUMNS = {"ValidTrackingDuration": "ValidTrackingDuration_s", "MeanSampleInterval": "SampleInterval_s",
+TIMESTAMP_COLUMNS = {"ValidTrackingDuration": "ValidTrackingDuration_s", "MappedSampleDuration": "MappedSampleDuration_s",
+                     "MeanSampleInterval": "SampleInterval_s",
                      "GapDuration": "GapDuration_s", "GapCount": "GapCount",
                      "GapDuration_gt6ms": "GapDuration_gt6ms_s", "GapDuration_gt50ms": "GapDuration_gt50ms_s",
                      "GapDuration_gt100ms": "GapDuration_gt100ms_s", "RepeatedTimestamps": "RepeatedTimestamps"}
 TIMESTAMP_BASIS = ("measured from per-sample timestamps: valid samples x mean regular interval; "
+                   "mapped time = all exported samples x the same interval; "
                    "gaps = intervals > 12 ms (rows absent from the export), reported separately")
 
 
@@ -506,11 +508,14 @@ def trial_table(seconds: pd.DataFrame, status: pd.DataFrame, qc: pd.DataFrame, t
         if "Equipment_Visited" in frame:
             frame.loc[frame["Complexity"].eq("C0"), "Equipment_Visited"] = np.nan
     frame = frame.merge(valid_tracking_duration(qc), on=keys, how="left", validate="one_to_one")
-    # AOI time per second of valid tracking (Command 01, section 3), only where the duration exists.
+    # AOI time per second of mapped gaze samples (A01, for Command 01 section 3). Not per second of
+    # valid tracking: a fixation counts in full when any of its samples passes the validity rule,
+    # so fixation time and valid-sample time cover different samples and their ratio can exceed 1.
+    # Fixations are detected on the exported samples, so their time is the matching denominator.
     for measure, name in (("Table_s", "Table"), ("Window_s", "Window"), ("ValidSceneFixation_s", "ValidSceneFixation")):
         if measure in frame:
-            frame[f"{name}_per_ValidTracking"] = frame[measure] / frame["ValidTrackingDuration_s"].where(
-                frame["ValidTrackingDuration_s"].gt(0))
+            frame[f"{name}_per_MappedTime"] = frame[measure] / frame["MappedSampleDuration_s"].where(
+                frame["MappedSampleDuration_s"].gt(0))
     frame["DataSource"] = ("05_trial_AOI_level_data (seconds); 02_trial_quality_control (QC); "
                            "06_trial_level_eye_tracking_data (shares, outcomes)")
     return frame

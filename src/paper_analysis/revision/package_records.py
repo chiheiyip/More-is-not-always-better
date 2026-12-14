@@ -171,9 +171,14 @@ def confirmation(confirmations: dict[str, Any], requirement: str) -> tuple[str, 
     source = Path(entry.get("source", ""))
     if not source.is_file():
         return "Needs author input", f"confirmation source {source.name or '(none)'} not found"
-    quote = entry.get("quote", "")
+    quote = str(entry.get("quote") or "")
     compact = lambda text: re.sub(r"\s+", "", text)  # noqa: E731 - Word splits runs and spaces freely
-    if quote and compact(quote) not in compact(_source_text(source)):
+    # The quote is the proof: a source file alone shows nothing, and an empty quote is found in any file.
+    if not compact(quote):
+        return "Needs author input", f"no quoted text from {source.name} given for the confirmation"
+    if not str(entry.get("evidence") or "").strip():
+        return "Needs author input", "the confirmation states no evidence"
+    if compact(quote) not in compact(_source_text(source)):
         return "Needs author input", f"quoted text not found in {source.name}"
     return "Completed", (f"author confirmation: {entry.get('evidence', '').strip()} Source {source.name} "
                          f"(SHA256 {file_sha256(source)[:12]}), quoted: \"{quote}\"")

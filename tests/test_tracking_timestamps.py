@@ -2,7 +2,7 @@
 import numpy as np
 import pandas as pd
 
-from paper_analysis.teacher.eye import GAP_CUTOFF_S, timestamp_tracking_metrics
+from paper_analysis.teacher.eye import GAP_CUTOFF_MS, timestamp_tracking_metrics
 
 
 def _clock(n: int, rate_hz: float = 240.0, gaps: dict[int, float] | None = None) -> pd.Series:
@@ -44,4 +44,23 @@ def test_no_threshold_and_explicit_na_reasons():
     assert np.isnan(m["GapDuration"]) and "not available" in m["TimestampStatus"]
     repeated = pd.Series([0, 4, 4, 8, 12])
     assert timestamp_tracking_metrics(repeated, pd.Series([True] * 5))["RepeatedTimestamps"] == 1
-    assert GAP_CUTOFF_S == 0.012
+    assert GAP_CUTOFF_MS == 12
+
+
+def test_an_interval_of_exactly_12_ms_is_regular():
+    # (1012 / 1000 - 1000 / 1000) > 0.012 in floating point: comparing seconds miscounted these.
+    stamps = pd.Series([1000, 1004, 1008, 1020, 1024, 1037, 1041], dtype=float)
+    m = timestamp_tracking_metrics(stamps, pd.Series([True] * 7))
+    assert m["GapCount"] == 1  # only the 13 ms interval
+    interval = (4 + 4 + 12 + 4 + 4) / 5
+    assert abs(m["MeanSampleInterval"] - interval / 1000) < 1e-12
+    assert abs(m["GapDuration"] - (13 - interval) / 1000) < 1e-12
+    assert abs(m["LongestGap"] - 0.013) < 1e-12
+
+
+def test_mapped_sample_time_counts_every_exported_sample():
+    stamps = _clock(2401, gaps={500: 1.5})
+    m = timestamp_tracking_metrics(stamps, pd.Series([True] * 1200 + [False] * 1201))
+    assert abs(m["MappedSampleDuration"] - 2401 / 240) < 0.01
+    assert abs(m["ValidTrackingDuration"] - 1200 / 240) < 0.01
+    assert m["MappedSampleDuration"] >= m["ValidTrackingDuration"]

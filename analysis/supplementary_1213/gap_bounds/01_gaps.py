@@ -1,7 +1,9 @@
 """Off-map gap time per trial for the 1213 corrected eye data, and bound scenarios.
 
 A gap is a jump between consecutive rows of the aSee mapped CSV larger than
-GAP_MS (the nominal sample interval is 4 ms in every file). In the P25 check all
+12 ms. Gaps are measured by paper_analysis.teacher.eye.timestamp_tracking_metrics, the
+function the eye QC uses (integer-ms intervals; gap time = interval minus the trial's
+mean regular interval), so B01 and the package's GapDuration_s are the same numbers. In the P25 check all
 85 long-record fixations missing from the mapped CSV fell inside such gaps, so
 gap time is treated as time when gaze could not be mapped onto the fixed scene
 image. Gap time also contains saccades, blinks and any other dropped rows: it
@@ -18,14 +20,15 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
+from paper_analysis.teacher.eye import timestamp_tracking_metrics  # noqa: E402
+
 CONFIG = json.loads(Path(os.environ["SUPP1213_CONFIG"]).read_text(encoding="utf-8"))
 RUN = Path(CONFIG["run_local"])
 MAPPING = Path(json.loads((RUN / "eye.json").read_text(encoding="utf-8"))["trial_order_mapping"])
 PLAN = Path(CONFIG["correction_dir"]) / "CSV_SHA256_plan.csv"
 STAGE2 = RUN / "02_eye_stage2" / "eye_stage2_model_input.csv"
 SECONDS = RUN / "revision_run" / "reviewer_r1_evidence" / "R01b_fixation_seconds_trial_level.csv"
-NOMINAL_S = 0.004
-GAP_S = 0.012
 KEYS = ["Participant", "GlobalTrialOrder"]
 
 
@@ -39,20 +42,22 @@ def sha256(path: Path) -> str:
 
 def gap_metrics(path: Path) -> dict:
     stamp = pd.read_csv(path, usecols=["Recording Time Stamp[ms]"])["Recording Time Stamp[ms]"]
-    t = pd.to_numeric(stamp, errors="raise").to_numpy() / 1000.0
+    t = pd.to_numeric(stamp, errors="raise").to_numpy(dtype=float)
+    m = timestamp_tracking_metrics(pd.Series(t), pd.Series(True, index=range(len(t))))
+    if m["TimestampStatus"] != "measured":  # five files carry one repeated stamp each; none run backwards
+        raise ValueError(f"{path.name}: {m['TimestampStatus']}")
     dt = np.diff(t)
-    if (dt < 0).any():  # five files carry one repeated stamp each; none run backwards
-        raise ValueError(f"decreasing timestamps in {path.name}")
-    gap = dt[dt > GAP_S]
+    interval_ms = m["MeanSampleInterval"] * 1000
     return {
         "Rows": len(t),
-        "RepeatedStamps": int((dt == 0).sum()),
-        "MedianInterval_ms": float(np.median(dt) * 1000),
-        "Span_s": float(t[-1] - t[0]),
-        "Gap_s": float((gap - NOMINAL_S).sum()),
-        "GapCount": int(gap.size),
-        "Gap_over500ms_s": float((gap[gap > 0.5] - NOMINAL_S).sum()),
-        "LongestGap_s": float(gap.max()) if gap.size else 0.0,
+        "RepeatedStamps": m["RepeatedTimestamps"],
+        "MedianInterval_ms": float(np.median(dt)),
+        "MeanInterval_ms": interval_ms,
+        "Span_s": float(t[-1] - t[0]) / 1000,
+        "Gap_s": m["GapDuration"],
+        "GapCount": m["GapCount"],
+        "Gap_over500ms_s": float((dt[dt > 500] - interval_ms).sum()) / 1000,
+        "LongestGap_s": m["LongestGap"],
     }
 
 
@@ -122,7 +127,7 @@ def main(outdir: Path) -> None:
     model_cols += [c for c in primary.columns if any(c.endswith(s) for s in scenarios)]
     primary[model_cols].to_csv(outdir / "local_only" / "bound_model_input.csv", index=False, encoding="utf-8-sig")
     keep = ["code", "GlobalTrialOrder", "WWR", "Complexity", "Block", "IncludedPrimary", "ValidTrackingRatio",
-            "Rows", "MedianInterval_ms", "Span_s", "Gap_s", "GapCount", "Gap_over500ms_s", "LongestGap_s"]
+            "Rows", "MedianInterval_ms", "MeanInterval_ms", "Span_s", "Gap_s", "GapCount", "Gap_over500ms_s", "LongestGap_s"]
     data[keep].sort_values(["code", "GlobalTrialOrder"]).to_csv(
         outdir / "tables" / "B01_gap_by_trial_all684.csv", index=False, encoding="utf-8-sig")
     (outdir / "local_only" / "prep_QA.json").write_text(json.dumps(qa, indent=2), encoding="utf-8")

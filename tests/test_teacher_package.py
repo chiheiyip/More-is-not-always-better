@@ -121,7 +121,9 @@ def test_package_is_built_from_run_outputs_and_names_what_is_missing(run_root, t
         ["Completed", "Partial", "Deviated", "Not done", "Needs author input", "Blocked", "Not required"]).all()
     assert compliance.loc[compliance["Status"].ne("Completed"), "Evidence or reason"].astype(str).str.len().gt(0).all()
     status = compliance.set_index("ID")["Status"]
-    assert status["C01-3e"] == "Completed"                                   # derived duration present
+    assert status["C01-3e"] == "Deviated"                                    # divided by mapped time, stated
+    reason = compliance.set_index("ID").loc["C01-3e", "Evidence or reason"]
+    assert "mapped sample time" in reason and "valid tracking duration" in reason
     assert status["C04-F1"] in {"Blocked", "Not done"}                       # no ordered-beta layer here
     assert status["C00-A1"] == "Completed"                                   # rules copied
     # The fixture scenes are equirectangular, so the sealed areas are spherical: flagged, not hidden.
@@ -251,14 +253,14 @@ def test_leak_check_finds_numeric_codes_name_columns_and_word_reports(tmp_path):
 
 
 def test_register_reports_values_not_just_columns(tmp_path):
-    trial = pd.DataFrame({"Participant": ["P01", "P02"], "Table_per_ValidTracking": [np.nan, np.nan],
+    trial = pd.DataFrame({"Participant": ["P01", "P02"], "Table_per_MappedTime": [np.nan, np.nan],
                           "ValidTrackingDuration_status": ["not available: the eye QC predates timestamp-based durations"] * 2})
     step = teacher_package.Step("Step01_Absolute_TFD", "x.xlsx", "", "", "", "", "", "", "", "", "",
                                 sheets=[teacher_package.Sheet("Trial_Data", trial, "R01f")])
     entry = next(e for e in teacher_package.ADDITIONAL_WORK if e["ID"] == "A01")
     status = teacher_package._register_status(entry, tmp_path, {"Step01_Absolute_TFD": step})
     assert status.startswith("Not available: every value is NA") and "predates" in status
-    step.sheets[0].frame = trial.assign(Table_per_ValidTracking=[0.3, np.nan])
+    step.sheets[0].frame = trial.assign(Table_per_MappedTime=[0.3, np.nan])
     assert teacher_package._register_status(entry, tmp_path, {"Step01_Absolute_TFD": step}).startswith("Partial")
 
 
@@ -354,6 +356,12 @@ def test_confirmation_needs_the_quoted_text(tmp_path):
     entry = {"C05-1d": {"source": str(form), "quote": "球桌区域", "evidence": "x"}}
     assert records.confirmation(entry, "C05-1d")[0] == "Needs author input"
     assert records.confirmation({}, "C05-1d") is None
+    # An existing file is not proof by itself: an empty or missing quote, or no evidence, is not a confirmation.
+    for incomplete in ({"source": str(form)}, {"source": str(form), "quote": " ", "evidence": "x"},
+                       {"source": str(form), "quote": "unrelated", "evidence": ""}):
+        assert records.confirmation({"C05-1d": incomplete}, "C05-1d")[0] == "Needs author input"
+    assert records.confirmation({"C05-1d": {"source": str(form), "quote": "unrelated", "evidence": "x"}},
+                                "C05-1d")[0] == "Completed"
     bad = tmp_path / "bad.json"
     bad.write_text('{"external_work": [{"ID": "X"}]}', encoding="utf-8")
     with pytest.raises(StageBlockedError):
